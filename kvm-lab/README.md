@@ -15,6 +15,61 @@ It creates:
 
 The intended use is a local enterprise/platform-engineering lab on Linux/Zorin OS.
 
+The same project also provides `vboxctl`, a separate CLI for Oracle VirtualBox.
+It uses `VBoxManage` and the same VM/network/cloud-init configuration model.
+See [examples/vbox-lab.yaml](examples/vbox-lab.yaml) for a VirtualBox-ready
+configuration.
+
+## VirtualBox backend (`vboxctl`)
+
+Install Oracle VirtualBox 7.x and make `VBoxManage` available on `PATH`. Install
+`qemu-img` if the base image is qcow2 or raw, and install `cloud-localds`,
+`genisoimage`, or `mkisofs` to generate cloud-init seed media. The tool can also
+use a VDI, VMDK, or VHD base image directly.
+
+Install the Python dependencies and validate the example:
+
+```bash
+uv sync
+uv run vboxctl validate examples/vbox-lab.yaml
+uv run vboxctl plan examples/vbox-lab.yaml
+uv run vboxctl apply examples/vbox-lab.yaml
+uv run vboxctl status
+```
+
+Before validation, replace the example `virtualbox.base_image` and
+`cloud_init.ssh_authorized_keys_file` with paths that exist on your host.
+
+`vboxctl` creates a host-only network for host/guest and guest/guest lab access,
+plus a VirtualBox NAT adapter on each VM for outbound access. It creates a
+dynamically allocated VDI per VM and a NoCloud seed ISO. Configured VM IPs are
+applied by cloud-init inside each guest; the configured DHCP range is used for
+VMs without a fixed `ip`. The host-only interface uses the address immediately
+before `dhcp_start`; `gateway` is retained for KVM-compatible specs, while the
+VirtualBox NAT adapter provides guests' default route. The network's
+`dns_forwarder` is sent directly to guests as their DNS resolver, and
+`dns_domain` is added as a search suffix. VirtualBox does not provide libvirt's
+per-domain DNS forwarding behavior.
+
+Per-VM `autostart` settings configure VirtualBox autostart; the host's
+VirtualBox autostart service must also be enabled for automatic boot after a
+host restart.
+
+The tool accepts the existing `libvirt.base_image` setting as a fallback, so
+the current `examples/lab.yaml` can also be used. For VirtualBox-specific
+settings, use `virtualbox.base_image`, `virtualbox.vm_folder`, and optionally
+`virtualbox.ostype` or `virtualbox.manage_path`. `destroy` removes the VMs,
+their attached disks and seed media, and the configured host-only network; use
+`--yes` to skip confirmation.
+Converted qcow2/raw base images are cached under `virtualbox.vm_folder/.vboxctl-cache`
+and are retained when VMs are destroyed.
+
+KVM support remains available with its platform dependency installed:
+
+```bash
+uv sync --extra kvm
+```
+
 ## 1. Host prerequisites
 
 On Ubuntu/Zorin-like systems:
@@ -107,11 +162,14 @@ libvirt:
 git clone <your-repository>
 cd <project-root>
 
-uv sync
+uv sync --extra kvm
 source .venv/bin/activate
 ```
 
-`uv sync` installs both the `libvirt-python` binding and PyYAML declared in `pyproject.toml`. On Debian/Ubuntu/Zorin, the `libvirt-dev`, `build-essential`, and `pkg-config` packages installed above provide the headers and build tools needed for the Python binding.
+`uv sync --extra kvm` installs the optional `libvirt-python` binding and PyYAML.
+On Debian/Ubuntu/Zorin, the `libvirt-dev`, `build-essential`, and `pkg-config`
+packages installed above provide the headers and build tools needed for the
+Python binding.
 
 ## 4. Validate
 

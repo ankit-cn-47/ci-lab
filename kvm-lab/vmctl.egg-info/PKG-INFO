@@ -1,11 +1,12 @@
 Metadata-Version: 2.4
 Name: vmctl
 Version: 0.1.0
-Summary: Declarative libvirt/KVM VM provisioner using YAML or JSON
-Requires-Python: >=3.11
+Summary: Declarative libvirt/KVM and VirtualBox VM provisioners
+Requires-Python: <3.15,>=3.11
 Description-Content-Type: text/markdown
-Requires-Dist: libvirt-python
 Requires-Dist: PyYAML<7,>=6.0
+Provides-Extra: kvm
+Requires-Dist: libvirt-python; extra == "kvm"
 
 # vmctl
 
@@ -23,6 +24,54 @@ It creates:
 - `plan`, `validate`, `status`, and `destroy`
 
 The intended use is a local enterprise/platform-engineering lab on Linux/Zorin OS.
+
+The same project also provides `vboxctl`, a separate CLI for Oracle VirtualBox.
+It uses `VBoxManage` and the same VM/network/cloud-init configuration model.
+See [examples/vbox-lab.yaml](examples/vbox-lab.yaml) for a VirtualBox-ready
+configuration.
+
+## VirtualBox backend (`vboxctl`)
+
+Install Oracle VirtualBox and make `VBoxManage` available on `PATH`. Install
+`qemu-img` if the base image is qcow2 or raw, and install `cloud-localds`,
+`genisoimage`, or `mkisofs` to generate cloud-init seed media. The tool can also
+use a VDI, VMDK, or VHD base image directly.
+
+Install the Python dependencies and validate the example:
+
+```bash
+uv sync
+uv run vboxctl validate examples/vbox-lab.yaml
+uv run vboxctl plan examples/vbox-lab.yaml
+uv run vboxctl apply examples/vbox-lab.yaml
+uv run vboxctl status
+```
+
+Before validation, replace the example `virtualbox.base_image` and
+`cloud_init.ssh_authorized_keys_file` with paths that exist on your host.
+
+`vboxctl` creates a VirtualBox NAT Network, a dynamically allocated VDI per VM,
+and a NoCloud seed ISO. Configured VM IPs are applied by cloud-init inside each
+guest; the configured DHCP range is used for VMs without a fixed `ip`. The
+network's `dns_forwarder` is sent directly to guests as their DNS resolver, and
+`dns_domain` is added as a search suffix. VirtualBox does not provide libvirt's
+per-domain DNS forwarding behavior.
+Per-VM `autostart` settings configure VirtualBox autostart; the host's
+VirtualBox autostart service must also be enabled for automatic boot after a
+host restart.
+
+The tool accepts the existing `libvirt.base_image` setting as a fallback, so
+the current `examples/lab.yaml` can also be used. For VirtualBox-specific
+settings, use `virtualbox.base_image`, `virtualbox.vm_folder`, and optionally
+`virtualbox.ostype` or `virtualbox.manage_path`. `destroy` removes the VMs,
+their attached disks and seed media, and the configured NAT Network; use
+`--yes` to skip confirmation.
+
+KVM support remains available with its platform dependency installed:
+
+```bash
+uv sync --extra kvm
+```
 
 ## 1. Host prerequisites
 
@@ -116,11 +165,14 @@ libvirt:
 git clone <your-repository>
 cd <project-root>
 
-uv sync
+uv sync --extra kvm
 source .venv/bin/activate
 ```
 
-`uv sync` installs both the `libvirt-python` binding and PyYAML declared in `pyproject.toml`. On Debian/Ubuntu/Zorin, the `libvirt-dev`, `build-essential`, and `pkg-config` packages installed above provide the headers and build tools needed for the Python binding.
+`uv sync --extra kvm` installs the optional `libvirt-python` binding and PyYAML.
+On Debian/Ubuntu/Zorin, the `libvirt-dev`, `build-essential`, and `pkg-config`
+packages installed above provide the headers and build tools needed for the
+Python binding.
 
 ## 4. Validate
 
@@ -217,10 +269,8 @@ cloud_init:
   username: lab
   packages:
     - qemu-guest-agent
-    - docker.io
   runcmd:
     - systemctl enable --now qemu-guest-agent
-    - systemctl enable --now docker
 ```
 
 Supported cloud-init fields in v1:
@@ -304,10 +354,10 @@ receive a stable generated MAC address.
 
 ### Dedicated service VMs
 
-`lab-dns` and `lab-sonarqube` are provisioned as clean Ubuntu VMs. Cloud-init
-only creates the `lab` account, installs its SSH key, and enables the QEMU
-guest agent; it does not install Docker, Technitium, SonarQube, or PostgreSQL.
-Install and configure those services later with Ansible.
+The VM provisioner creates clean Ubuntu guests. Cloud-init creates the `lab`
+account, installs its SSH key, and enables the QEMU guest agent; application
+stacks and Docker are configured separately by the Ansible project in the
+sibling `ansible-vm-configs` directory.
 
 The network is configured to forward `lab.home.arpa` DNS queries to
 Technitium at `10.10.10.2`. Until Ansible installs and starts Technitium,
