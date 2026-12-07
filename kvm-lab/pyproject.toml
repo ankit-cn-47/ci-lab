@@ -1,16 +1,22 @@
 [project]
 name = "vmctl"
 version = "0.1.0"
-description = "Declarative libvirt/KVM VM provisioner using YAML or JSON"
+description = "Declarative libvirt/KVM and VirtualBox VM provisioners"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 dependencies = [
-    "libvirt-python",
     "PyYAML>=6.0,<7",
 ]
 
+[project.optional-dependencies]
+kvm = ["libvirt-python"]
+
 [project.scripts]
 vmctl = "vmctl:main"
+vboxctl = "vboxctl:main"
 
 [tool.uv]
 package = true
+
+[tool.setuptools.packages.find]
+include = ["vmctl*", "vboxctl*"]
