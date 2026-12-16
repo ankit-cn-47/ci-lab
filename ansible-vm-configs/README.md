@@ -85,6 +85,33 @@ The current inventory uses the `lab` account and `~/.ssh/id_ed25519` to reach
 `lab-ci`. Adjust `inventory/hosts.yml` if your SSH configuration differs.
 The playbook uses `become: true`; the SSH account must have sudo access.
 
+## Sequence that worked
+Bootstrap DNS and the CA on the VMs first, with CA trust on those VMs:
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags dns,ca,ca_trust \
+  --limit lab-dns,lab-ci,lab-harbor,lab-observability,lab-sonarqube \
+  --ask-vault-pass
+  ```
+
+Then configure the KVM host. Include lab-dns so this run can retrieve the CA root certificate; --ask-become-pass supplies the KVM host’s sudo password:
+
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags ca,ca_trust,dns_client \
+  --limit lab-dns,kvm-host \
+  --ask-vault-pass \
+  --ask-become-pass
+  ```
+
+Then try CI deployment:
+``` bash
+ansible-playbook playbooks/site.yml \
+  --tags docker,gitea,nginx \
+  --limit lab-ci \
+  --ask-vault-pass
+```
+
 ## Configure Gitea and Woodpecker
 
 The configured private zone is `lab.home.arpa`, matching `dns_domain` in
@@ -101,7 +128,9 @@ The playbook creates records for the lab VMs, Gitea, Woodpecker, and CA in
 Technitium. The KVM host gets split DNS routing for the lab zone; libvirt
 continues forwarding guest queries for that zone to `10.10.10.2`. TLS
 certificates are issued from Smallstep and renewed automatically by
-systemd-managed renewal processes.
+systemd-managed renewal processes. Gitea and Woodpecker certificates are
+issued for 90 days; the CA enforces the same maximum, and Ansible reissues
+certificates with less than 30 days remaining.
 
 Technitium and Smallstep run directly on `lab-dns`; no Docker is installed
 there. DNS listens on TCP/UDP port `53`, Technitium's web console is on port
@@ -112,13 +141,26 @@ web console and CA API reachable only inside the trusted lab network.
 ### Secrets and first deployment
 
 Create the shared vault file for the DNS admin and CA signing credentials.
-Replace all example values with different, randomly generated secrets before
-encrypting it:
+Copy the example and generate a random value for each of its three secrets.
+Run `openssl rand -hex 32` separately for each secret; it prints 32 random
+bytes as 64 hexadecimal characters:
 
 ```bash
 cp group_vars/all/vault.yml.example group_vars/all/vault.yml
+openssl rand -hex 32
+# Run the command above two more times; use a different output for each secret.
+nano group_vars/all/vault.yml
 ansible-vault encrypt group_vars/all/vault.yml
 ```
+
+Replace each `replace-with-...` value in the file with a different generated
+value before encrypting. In particular, `step_ca_provisioner_password` is
+used by the CA when it is initialized and later by clients to request
+certificates. Keep it unchanged after initialization; if the CA is already
+initialized, use the same provisioner password it was initialized with rather
+than generating a replacement. Keep `step_ca_key_password` unchanged as well,
+since it protects the CA's private key. To update an already-encrypted vault
+file, use `ansible-vault edit group_vars/all/vault.yml` instead of `nano`.
 
 Deploy the DNS server and CA, distribute the root certificate to all
 inventoried machines, and configure the KVM host's lab DNS routing:

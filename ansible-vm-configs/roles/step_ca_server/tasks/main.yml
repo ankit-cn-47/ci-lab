@@ -88,6 +88,75 @@
     - Reload Smallstep systemd
     - Restart Smallstep CA
 
+- name: Set Smallstep TLS certificate validity policy
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json
+        import os
+        import stat
+        import sys
+        import tempfile
+
+        config_path, duration, provisioner_name = sys.argv[1:]
+        with open(config_path, encoding="utf-8") as config_file:
+            config = json.load(config_file)
+
+        authority = config.setdefault("authority", {})
+        changed = {"value": False}
+
+        def set_claims(owner, duration):
+            claims = owner.get("claims")
+            if not isinstance(claims, dict):
+                claims = {}
+                owner["claims"] = claims
+                changed["value"] = True
+            for name in ("maxTLSCertDuration", "defaultTLSCertDuration"):
+                if claims.get(name) != duration:
+                    claims[name] = duration
+                    changed["value"] = True
+
+        set_claims(authority, duration)
+        provisioners = authority.get("provisioners", [])
+        provisioner = next(
+            (item for item in provisioners if item.get("name") == provisioner_name),
+            None,
+        )
+        if provisioner is None:
+            raise SystemExit(
+                f"Smallstep provisioner {provisioner_name!r} was not found"
+            )
+        set_claims(provisioner, duration)
+
+        if changed["value"]:
+            current_stat = os.stat(config_path)
+            file_descriptor, temporary_path = tempfile.mkstemp(
+                dir=os.path.dirname(config_path), prefix=".ca.json."
+            )
+            try:
+                with os.fdopen(file_descriptor, "w", encoding="utf-8") as config_file:
+                    json.dump(config, config_file, indent=2)
+                    config_file.write("\n")
+                os.chown(
+                    temporary_path, current_stat.st_uid, current_stat.st_gid
+                )
+                os.chmod(temporary_path, stat.S_IMODE(current_stat.st_mode))
+                os.replace(temporary_path, config_path)
+            finally:
+                if os.path.exists(temporary_path):
+                    os.unlink(temporary_path)
+            print("updated")
+        else:
+            print("unchanged")
+      - "{{ step_ca_config_file }}"
+      - "{{ step_ca_tls_certificate_validity }}"
+      - "{{ step_ca_provisioner_name }}"
+  register: step_ca_tls_policy_update
+  changed_when: step_ca_tls_policy_update.stdout == "updated"
+  notify: Restart Smallstep CA
+
 - name: Remove the temporary Smallstep provisioner password
   ansible.builtin.file:
     path: "{{ step_ca_provisioner_password_file }}"

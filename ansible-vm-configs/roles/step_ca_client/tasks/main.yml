@@ -66,6 +66,24 @@
       state before running the CA client role.
   loop: "{{ range(0, step_ca_certificates | length) | list }}"
 
+- name: Check whether service certificates have sufficient validity remaining
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ nginx_tls_certificate_dir }}/{{ item.domain }}.{{ nginx_tls_certificate_extension }}"
+      - -checkend
+      - "{{ step_ca_tls_certificate_reissue_before_seconds }}"
+      - -noout
+  loop: "{{ step_ca_certificates }}"
+  register: step_ca_cert_validity
+  changed_when: false
+  failed_when: false
+  when: step_ca_cert_stats.results[certificate_index].stat.exists
+  loop_control:
+    index_var: certificate_index
+
 - name: Issue Nginx service certificates from the lab CA
   ansible.builtin.command:
     argv:
@@ -80,11 +98,14 @@
       - "--provisioner={{ step_ca_provisioner_name }}"
       - "--provisioner-password-file={{ step_ca_provisioner_password_file }}"
       - --password-file=/dev/null
-      - "--not-after=24h"
+      - "--not-after={{ step_ca_tls_certificate_validity }}"
+      - --force
   loop: "{{ step_ca_certificates }}"
   loop_control:
     index_var: certificate_index
-  when: not step_ca_cert_stats.results[certificate_index].stat.exists
+  when: >-
+    not step_ca_cert_stats.results[certificate_index].stat.exists
+    or step_ca_cert_validity.results[certificate_index].rc | default(1) != 0
   no_log: true
   notify:
     - Reload Nginx systemd

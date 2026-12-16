@@ -52,10 +52,17 @@
   ansible.builtin.template:
     src: app.ini.j2
     dest: /etc/gitea/app.ini
-    owner: root
+    owner: git
     group: git
     mode: "0640"
     force: false
+
+- name: Allow Gitea to update its configuration
+  ansible.builtin.file:
+    path: /etc/gitea/app.ini
+    owner: git
+    group: git
+    mode: "0640"
 
 - name: Configure Gitea public URL and listener
   ansible.builtin.lineinfile:
@@ -94,6 +101,9 @@
     - regexp: '^ROOT\s*='
       line: "ROOT = {{ gitea_data_dir }}/git/repositories"
       insertafter: '^\[repository\]'
+    - regexp: '^PATH\s*='
+      line: "PATH = {{ gitea_data_dir }}/gitea/lfs"
+      insertafter: '^\[lfs\]'
   notify: Restart Gitea
 
 - name: Download Gitea release binary

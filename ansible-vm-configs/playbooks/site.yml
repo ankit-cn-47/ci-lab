@@ -1,6 +1,9 @@
 ---
 - name: Configure lab DNS and certificate authority
   hosts: lab_dns
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/all/vault.yml
   become: true
   roles:
     - role: technitium_dns
@@ -10,6 +13,9 @@
 
 - name: Trust the lab CA on VMs and the hypervisor
   hosts: lab_nodes
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/all/vault.yml
   become: true
   roles:
     - role: ca_trust
@@ -17,6 +23,9 @@
 
 - name: Route lab DNS lookups from the hypervisor
   hosts: hypervisor
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/all/vault.yml
   become: true
   roles:
     - role: lab_dns_client
@@ -24,6 +33,9 @@
 
 - name: Configure the CI virtual machine
   hosts: ci
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/all/vault.yml
   become: true
   roles:
     - role: docker

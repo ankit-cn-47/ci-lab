@@ -15,7 +15,7 @@ CapabilityBoundingSet=
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ReadWritePaths={{ gitea_data_dir }}
+ReadWritePaths=/etc/gitea {{ gitea_data_dir }}
 
 [Install]
 WantedBy=multi-user.target

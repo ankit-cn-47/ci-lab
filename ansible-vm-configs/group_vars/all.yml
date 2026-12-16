@@ -5,6 +5,9 @@ lab_dns_name: "lab-dns.{{ lab_domain }}"
 lab_ca_name: "ca.{{ lab_domain }}"
 lab_ca_url: "https://{{ lab_ca_name }}:9000"
 lab_ca_root_cert_path: /usr/local/share/ca-certificates/lab-root-ca.crt
+step_ca_tls_certificate_validity: 2160h
+step_ca_tls_certificate_reissue_before: 720h
+step_ca_tls_certificate_reissue_before_seconds: 2592000
 
 lab_dns_records:
   - name: "{{ lab_dns_name }}"
