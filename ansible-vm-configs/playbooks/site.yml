@@ -36,6 +36,7 @@
   vars_files:
     - ../group_vars/all.yml
     - ../group_vars/all/vault.yml
+    - ../group_vars/ci.yml
   become: true
   roles:
     - role: docker

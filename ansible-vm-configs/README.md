@@ -188,22 +188,43 @@ ansible-playbook playbooks/site.yml \
 ```
 
 Complete Gitea's initial setup in the browser. Gitea registration is disabled,
-so create accounts for the intended users. Create a Gitea OAuth application
-using callback URL `https://woodpecker.<lab_domain>/authorize`.
+so create accounts for the intended users. Sign in to Gitea with the account
+that should own Woodpecker's OAuth application, open the avatar menu in the
+upper-right, and choose **Settings** → **Applications**. You can also open
+`https://gitea.<lab_domain>/user/settings/applications` directly. Create an
+OAuth2 application named `Woodpecker` with this redirect URI:
+
+```text
+https://woodpecker.<lab_domain>/authorize
+```
+
+Save the application and copy its client ID and client secret into
+`woodpecker_gitea_client_id` and `woodpecker_gitea_client_secret`. Keep the
+client secret private; Gitea may show it only once. Generate two separate
+random secrets for the Woodpecker agent and gRPC connection:
+
+```bash
+openssl rand -hex 32
+openssl rand -hex 32
+```
 
 Copy `group_vars/ci/vault.yml.example` to `group_vars/ci/vault.yml`, replace
-the OAuth credentials and random Woodpecker agent/gRPC secrets, then encrypt
-it:
+the four placeholders with the OAuth values and distinct random secrets, then
+encrypt it:
 
 ```bash
 cp group_vars/ci/vault.yml.example group_vars/ci/vault.yml
 ansible-vault encrypt group_vars/ci/vault.yml
 ```
 
-Finally deploy Woodpecker with the Vault files available:
+Finally deploy Woodpecker and its certificate/reverse-proxy configuration to
+the CI VM:
 
 ```bash
-ansible-playbook playbooks/site.yml --ask-vault-pass
+ansible-playbook playbooks/site.yml \
+  --tags docker,woodpecker,certificates,nginx \
+  --limit lab-ci \
+  --ask-vault-pass
 ```
 
 The local Vault file is excluded by `.gitignore`; never commit unencrypted

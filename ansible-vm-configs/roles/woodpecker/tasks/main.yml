@@ -1,3 +1,8 @@
+- name: Load Woodpecker secrets from Ansible Vault
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../group_vars/ci/vault.yml"
+  no_log: true
+
 - name: Require Woodpecker secrets
   ansible.builtin.assert:
     that:
