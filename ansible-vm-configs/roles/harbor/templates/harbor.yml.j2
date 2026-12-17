@@ -1,0 +1,39 @@
+hostname: {{ harbor_domain }}
+
+http:
+  port: {{ harbor_http_port }}
+
+external_url: https://{{ harbor_domain }}
+
+harbor_admin_password: {{ harbor_admin_password | to_json }}
+
+database:
+  password: {{ harbor_db_password | to_json }}
+  max_idle_conns: 100
+  max_open_conns: 900
+  conn_max_lifetime: 5m
+  conn_max_idle_time: 0
+
+data_volume: {{ harbor_data_dir }}
+
+trivy:
+  ignore_unfixed: false
+  skip_update: false
+  offline_scan: false
+  security_check: vuln
+  timeout: 5m0s
+
+jobservice:
+  max_job_workers: 10
+
+notification:
+  webhook_job_max_retry: 3
+
+log:
+  level: info
+  local:
+    rotate_count: 50
+    rotate_size: 200M
+    location: /var/log/harbor
+
+_version: {{ harbor_version }}

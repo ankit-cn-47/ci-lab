@@ -1,0 +1,14 @@
+---
+sonarqube_deployment_mode: native
+sonarqube_docker_version: lts-community
+sonarqube_native_version: 25.2.0.49880
+sonarqube_domain: "sonarqube.{{ lab_domain }}"
+sonarqube_http_addr: 127.0.0.1
+sonarqube_http_port: 9000
+sonarqube_db_name: sonarqube
+sonarqube_db_user: sonarqube
+sonarqube_data_dir: /var/lib/sonarqube
+sonarqube_network_name: sonarqube
+sonarqube_postgres_version: 15-alpine
+sonarqube_scanner_version: 6.2.1.4610
+sonarqube_scanner_server_url: "https://{{ sonarqube_domain }}"

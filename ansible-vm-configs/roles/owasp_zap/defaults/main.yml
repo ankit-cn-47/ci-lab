@@ -1,0 +1,7 @@
+---
+owasp_zap_deployment_mode: native
+owasp_zap_docker_version: stable
+owasp_zap_native_version: 2.16.1
+owasp_zap_http_addr: 127.0.0.1
+owasp_zap_http_port: 8080
+owasp_zap_data_dir: /var/lib/owasp-zap

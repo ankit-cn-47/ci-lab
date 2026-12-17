@@ -1,0 +1,83 @@
+---
+- name: Create SonarQube Docker directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ sonarqube_data_dir }}"
+    - "{{ sonarqube_data_dir }}/postgres"
+    - "{{ sonarqube_data_dir }}/data"
+    - "{{ sonarqube_data_dir }}/logs"
+    - "{{ sonarqube_data_dir }}/extensions"
+
+- name: Inspect the SonarQube Docker network
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - "{{ sonarqube_network_name }}"
+  register: sonarqube_network
+  changed_when: false
+  failed_when: false
+
+- name: Create the SonarQube Docker network
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - create
+      - "{{ sonarqube_network_name }}"
+  when: sonarqube_network.rc != 0
+
+- name: Pull SonarQube container images
+  ansible.builtin.command:
+    argv:
+      - docker
+      - pull
+      - "{{ item }}"
+  loop:
+    - "postgres:{{ sonarqube_postgres_version }}"
+    - "sonarqube:{{ sonarqube_docker_version }}"
+  register: sonarqube_pulls
+  changed_when: "'Downloaded newer image' in sonarqube_pulls.stdout"
+
+- name: Install SonarQube PostgreSQL systemd unit
+  ansible.builtin.template:
+    src: sonarqube-postgres.service.j2
+    dest: /etc/systemd/system/sonarqube-postgres.service
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify:
+    - Reload systemd
+
+- name: Install SonarQube systemd unit
+  ansible.builtin.template:
+    src: sonarqube.service.j2
+    dest: /etc/systemd/system/sonarqube.service
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify:
+    - Reload systemd
+
+- name: Reload systemd for SonarQube Docker units
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start SonarQube PostgreSQL
+  ansible.builtin.systemd_service:
+    name: sonarqube-postgres
+    enabled: true
+    state: started
+
+- name: Enable and start SonarQube
+  ansible.builtin.systemd_service:
+    name: sonarqube
+    enabled: true
+    state: started

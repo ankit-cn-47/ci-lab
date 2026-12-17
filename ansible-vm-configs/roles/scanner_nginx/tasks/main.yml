@@ -1,0 +1,61 @@
+---
+- name: Inspect scanner TLS certificate files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ nginx_sonarqube_certificate }}"
+    - "{{ nginx_sonarqube_certificate_key }}"
+    - "{{ nginx_zap_certificate }}"
+    - "{{ nginx_zap_certificate_key }}"
+    - "{{ nginx_trivy_certificate }}"
+    - "{{ nginx_trivy_certificate_key }}"
+  register: scanner_nginx_certificate_stats
+
+- name: Validate scanner TLS certificate paths
+  ansible.builtin.assert:
+    that:
+      - scanner_nginx_certificate_stats.results | map(attribute='stat.exists') | min
+    fail_msg: >-
+      Set the SonarQube, ZAP, and Trivy TLS certificate and key paths to files
+      present on the scanner VM in group_vars/scanner.yml.
+
+- name: Install Nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Configure scanner Nginx reverse proxies
+  ansible.builtin.template:
+    src: scanner.conf.j2
+    dest: /etc/nginx/sites-available/scanner.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Validate Nginx
+    - Reload Nginx
+
+- name: Enable scanner Nginx site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/scanner.conf
+    dest: /etc/nginx/sites-enabled/scanner.conf
+    state: link
+  notify:
+    - Validate Nginx
+    - Reload Nginx
+
+- name: Disable the default Nginx site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify:
+    - Validate Nginx
+    - Reload Nginx
+
+- name: Enable and start Nginx
+  ansible.builtin.service:
+    name: nginx
+    enabled: true
+    state: started

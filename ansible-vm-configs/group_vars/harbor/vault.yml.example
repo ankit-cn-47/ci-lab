@@ -1,0 +1,9 @@
+---
+# Copy to group_vars/harbor/vault.yml and encrypt with Ansible Vault.
+# Generate each value with a separate: openssl rand -hex 32
+harbor_admin_password: replace-with-random-admin-password
+harbor_db_password: replace-with-random-database-password
+
+# Harbor's secret key must be exactly 16 characters.
+# Generate with: openssl rand -hex 8
+harbor_secret_key: replace-with-16-character-secret-key

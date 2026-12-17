@@ -49,3 +49,46 @@
       tags: [certificates, nginx]
     - role: nginx
       tags: [nginx]
+
+- name: Configure the security scanner virtual machine
+  hosts: scanner
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/all/vault.yml
+    - ../group_vars/scanner.yml
+  become: true
+  roles:
+    - role: docker
+      tags: [docker]
+      when: >-
+        sonarqube_deployment_mode == 'docker'
+        or owasp_zap_deployment_mode == 'docker'
+        or trivy_deployment_mode == 'docker'
+    - role: sonarqube
+      tags: [sonarqube]
+    - role: owasp_zap
+      tags: [owasp_zap]
+    - role: trivy
+      tags: [trivy]
+    - role: step_ca_client
+      tags: [certificates, nginx]
+    - role: scanner_nginx
+      tags: [nginx]
+
+- name: Configure the Harbor container registry
+  hosts: harbor
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/all/vault.yml
+    - ../group_vars/harbor.yml
+    - ../group_vars/harbor/vault.yml
+  become: true
+  roles:
+    - role: docker
+      tags: [docker]
+    - role: harbor
+      tags: [harbor]
+    - role: step_ca_client
+      tags: [certificates, nginx]
+    - role: harbor_nginx
+      tags: [nginx]

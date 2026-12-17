@@ -1,0 +1,62 @@
+---
+- name: Validate SonarQube deployment mode
+  ansible.builtin.assert:
+    that:
+      - sonarqube_deployment_mode in ['native', 'docker']
+    fail_msg: sonarqube_deployment_mode must be native or docker.
+
+- name: Require a non-placeholder SonarQube database password
+  ansible.builtin.assert:
+    that:
+      - sonarqube_db_password is defined
+      - sonarqube_db_password | length >= 32
+      - "'replace-with-' not in sonarqube_db_password"
+    fail_msg: >-
+      Set sonarqube_db_password in the encrypted group_vars/scanner/vault.yml
+      file before configuring SonarQube.
+
+- name: Configure the kernel for SonarQube Elasticsearch
+  ansible.posix.sysctl:
+    name: vm.max_map_count
+    value: "524288"
+    state: present
+    reload: true
+
+- name: Install SonarScanner prerequisites
+  ansible.builtin.apt:
+    name:
+      - unzip
+      - curl
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Load the selected SonarQube deployment tasks
+  ansible.builtin.include_tasks: "{{ sonarqube_deployment_mode }}.yml"
+
+- name: Download SonarScanner
+  ansible.builtin.get_url:
+    url: "https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-{{ sonarqube_scanner_version }}-linux-x64.zip"
+    dest: "/tmp/sonar-scanner-cli-{{ sonarqube_scanner_version }}-linux-x64.zip"
+    mode: "0644"
+
+- name: Install SonarScanner
+  ansible.builtin.unarchive:
+    src: "/tmp/sonar-scanner-cli-{{ sonarqube_scanner_version }}-linux-x64.zip"
+    dest: /opt
+    remote_src: true
+    creates: "/opt/sonar-scanner-{{ sonarqube_scanner_version }}-linux-x64"
+
+- name: Link SonarScanner executable
+  ansible.builtin.file:
+    src: "/opt/sonar-scanner-{{ sonarqube_scanner_version }}-linux-x64/bin/sonar-scanner"
+    dest: /usr/local/bin/sonar-scanner
+    state: link
+
+- name: Configure SonarScanner server URL
+  ansible.builtin.template:
+    src: sonar-scanner.properties.j2
+    dest: "/opt/sonar-scanner-{{ sonarqube_scanner_version }}-linux-x64/conf/sonar-scanner.properties"
+    owner: root
+    group: root
+    mode: "0644"

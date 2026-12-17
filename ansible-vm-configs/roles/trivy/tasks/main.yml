@@ -1,0 +1,107 @@
+---
+- name: Validate Trivy deployment mode
+  ansible.builtin.assert:
+    that:
+      - trivy_deployment_mode in ['native', 'docker']
+    fail_msg: trivy_deployment_mode must be native or docker.
+
+- name: Require at least one Trivy scan target
+  ansible.builtin.assert:
+    that:
+      - trivy_scan_targets | length > 0
+    fail_msg: Set trivy_scan_targets to one or more container images.
+
+- name: Install Trivy prerequisites
+  ansible.builtin.apt:
+    name:
+      - curl
+      - jq
+      - tar
+      - ca-certificates
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create Trivy directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/trivy
+    - /usr/local/share/trivy
+    - "{{ trivy_data_dir }}"
+    - "{{ trivy_report_dir }}"
+
+- name: Download the Trivy HTML template
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/aquasecurity/trivy/v{{ trivy_version }}/contrib/html.tpl"
+    dest: /usr/local/share/trivy/html.tpl
+    mode: "0644"
+
+- name: Load the selected Trivy deployment tasks
+  ansible.builtin.include_tasks: "{{ trivy_deployment_mode }}.yml"
+
+- name: Install Trivy scan targets
+  ansible.builtin.template:
+    src: targets.j2
+    dest: /etc/trivy/targets
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install Trivy Elasticsearch configuration
+  ansible.builtin.template:
+    src: elasticsearch.env.j2
+    dest: /etc/trivy/elasticsearch.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Install Trivy report script
+  ansible.builtin.template:
+    src: trivy-report-and-ship.j2
+    dest: /usr/local/bin/trivy-report-and-ship
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install Trivy report index
+  ansible.builtin.template:
+    src: index.html.j2
+    dest: "{{ trivy_report_dir }}/index.html"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install Trivy systemd units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - src: trivy-report.service.j2
+      dest: /etc/systemd/system/trivy-report.service
+    - src: trivy-report.timer.j2
+      dest: /etc/systemd/system/trivy-report.timer
+  notify:
+    - Reload systemd
+
+- name: Reload systemd for Trivy
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the Trivy report timer
+  ansible.builtin.systemd_service:
+    name: trivy-report.timer
+    enabled: true
+    state: started
+
+- name: Generate and ship the initial Trivy reports
+  ansible.builtin.systemd_service:
+    name: trivy-report.service
+    state: started

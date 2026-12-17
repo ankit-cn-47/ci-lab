@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Trivy reports</title>
+</head>
+<body>
+  <h1>Trivy reports</h1>
+  <ul>
+{% for target in trivy_scan_targets %}
+    <li><a href="{{ target | regex_replace('[^A-Za-z0-9]+', '-') }}.html">{{ target }}</a></li>
+{% endfor %}
+  </ul>
+</body>
+</html>

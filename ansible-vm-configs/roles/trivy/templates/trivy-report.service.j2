@@ -1,0 +1,9 @@
+[Unit]
+Description=Generate and ship Trivy reports
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/trivy/elasticsearch.env
+ExecStart=/usr/local/bin/trivy-report-and-ship

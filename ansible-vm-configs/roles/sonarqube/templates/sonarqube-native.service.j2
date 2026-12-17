@@ -1,0 +1,21 @@
+[Unit]
+Description=SonarQube
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=forking
+User=sonarqube
+Group=sonarqube
+WorkingDirectory=/opt/sonarqube
+Environment=JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+ExecStart=/opt/sonarqube/bin/linux-x86-64/sonar.sh start
+ExecStop=/opt/sonarqube/bin/linux-x86-64/sonar.sh stop
+PIDFile=/opt/sonarqube/bin/linux-x86-64/SonarQube.pid
+LimitNOFILE=131072
+LimitNPROC=8192
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

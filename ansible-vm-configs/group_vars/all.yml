@@ -22,7 +22,15 @@ lab_dns_records:
     ip: 10.10.10.10
   - name: "lab-harbor.{{ lab_domain }}"
     ip: 10.10.10.20
+  - name: "harbor.{{ lab_domain }}"
+    ip: 10.10.10.20
   - name: "lab-observability.{{ lab_domain }}"
     ip: 10.10.10.30
-  - name: "lab-sonarqube.{{ lab_domain }}"
+  - name: "lab-scanner.{{ lab_domain }}"
+    ip: 10.10.10.40
+  - name: "sonarqube.{{ lab_domain }}"
+    ip: 10.10.10.40
+  - name: "zap.{{ lab_domain }}"
+    ip: 10.10.10.40
+  - name: "trivy.{{ lab_domain }}"
     ip: 10.10.10.40

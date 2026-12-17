@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+
+REPORT_DIR={{ trivy_data_dir }}
+WEB_DIR={{ trivy_report_dir }}
+TARGETS_FILE=/etc/trivy/targets
+HTML_TEMPLATE=/usr/local/share/trivy/html.tpl
+mkdir -p "$REPORT_DIR" "$WEB_DIR"
+
+run_trivy() {
+    if [ "${TRIVY_DEPLOYMENT_MODE}" = "docker" ]; then
+        docker run --rm \
+            --network host \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$REPORT_DIR:/reports" \
+            -v "$WEB_DIR:/web" \
+            -v "$HTML_TEMPLATE:/tmp/html.tpl:ro" \
+            "aquasec/trivy:${TRIVY_DOCKER_VERSION}" \
+            "$@"
+    else
+        trivy "$@"
+    fi
+}
+
+while IFS= read -r target; do
+    [ -n "$target" ] || continue
+    safe_name=$(printf '%s' "$target" | sed 's/[^A-Za-z0-9]/-/g')
+    json_report="$REPORT_DIR/$safe_name.json"
+    html_report="$WEB_DIR/$safe_name.html"
+
+    if [ "${TRIVY_DEPLOYMENT_MODE}" = "docker" ]; then
+        run_trivy image --quiet --format json --output "/reports/$safe_name.json" "$target"
+        run_trivy image --quiet --format template \
+            --template "@/tmp/html.tpl" \
+            --output "/web/$safe_name.html" "$target"
+    else
+        run_trivy image --quiet --format json --output "$json_report" "$target"
+        run_trivy image --quiet --format template \
+            --template "@$HTML_TEMPLATE" \
+            --output "$html_report" "$target"
+    fi
+
+    curl_args=(
+        --fail
+        --silent
+        --show-error
+        --request POST
+        --header 'Content-Type: application/json'
+        --data-binary @-
+    )
+    if [ -n "${TRIVY_ELASTICSEARCH_USERNAME:-}" ]; then
+        curl_args+=(--user "${TRIVY_ELASTICSEARCH_USERNAME}:${TRIVY_ELASTICSEARCH_PASSWORD:-}")
+    fi
+
+    jq --arg target "$target" \
+       --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+       '{target: $target, generated_at: $timestamp, report: .}' \
+       "$json_report" |
+        curl "${curl_args[@]}" \
+            "${TRIVY_ELASTICSEARCH_URL}/${TRIVY_ELASTICSEARCH_INDEX}/_doc"
+done < "$TARGETS_FILE"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Trivy reports daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30m
+Unit=trivy-report.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,33 @@
+---
+harbor_version: 2.13.0
+harbor_domain: "harbor.{{ lab_domain }}"
+harbor_http_addr: 127.0.0.1
+harbor_http_port: 8080
+harbor_data_dir: /var/lib/harbor
+harbor_install_dir: /opt/harbor
+harbor_archive_url: "https://github.com/goharbor/harbor/releases/download/v{{ harbor_version }}/harbor-offline-installer-v{{ harbor_version }}.tgz"
+# Obtain the official release checksum and replace this placeholder:
+# curl -fsSL <archive-url> | sha256sum
+harbor_archive_sha256: replace-with-official-release-sha256
+
+harbor_projects:
+  - name: library
+    public: false
+    retention:
+      enabled: true
+      schedule: "0 0 0 * * *"
+      template: latestPushedK
+      params:
+        latestPushedK: 10
+      tag_pattern: "**"
+
+nginx_tls_certificate_dir: /etc/ssl/certs
+nginx_tls_private_key_dir: /etc/ssl/private
+nginx_tls_certificate_extension: crt
+nginx_tls_private_key_extension: key
+nginx_harbor_certificate: "{{ nginx_tls_certificate_dir }}/{{ harbor_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_harbor_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ harbor_domain }}.{{ nginx_tls_private_key_extension }}"
+
+step_ca_certificates:
+  - name: harbor
+    domain: "{{ harbor_domain }}"

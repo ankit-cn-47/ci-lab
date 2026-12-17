@@ -1,0 +1,22 @@
+[Unit]
+Description=OWASP ZAP daemon
+After=network.target
+
+[Service]
+Type=simple
+User=zap
+Group=zap
+WorkingDirectory=/opt/owasp-zap
+Environment=JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+ExecStart=/opt/owasp-zap/zap.sh -daemon \
+  -host {{ owasp_zap_http_addr }} \
+  -port {{ owasp_zap_http_port }} \
+  -dir {{ owasp_zap_data_dir }} \
+  -config api.disablekey=true \
+  -config api.addrs.addr.name=.* \
+  -config api.addrs.addr.regex=true
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

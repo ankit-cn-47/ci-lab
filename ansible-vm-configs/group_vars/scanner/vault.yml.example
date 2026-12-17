@@ -1,0 +1,12 @@
+---
+# Copy to group_vars/scanner/vault.yml and encrypt with Ansible Vault.
+# Generate a distinct random value with: openssl rand -hex 32
+# Replace the placeholder below before encrypting.
+sonarqube_db_password: replace-with-random-secret-at-least-32-characters
+
+# Optional Elasticsearch credentials. Leave unset when Elasticsearch does not
+# require authentication. Obtain these values from the Elasticsearch account
+# created for Trivy; do not generate a password unless you are creating that
+# account.
+# trivy_elasticsearch_username: trivy
+# trivy_elasticsearch_password: replace-with-random-secret

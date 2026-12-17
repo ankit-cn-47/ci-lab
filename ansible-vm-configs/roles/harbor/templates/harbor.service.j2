@@ -1,0 +1,15 @@
+[Unit]
+Description=Harbor container registry
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+WorkingDirectory={{ harbor_install_dir }}
+ExecStart=/usr/bin/docker compose -f docker-compose.yml up --detach --remove-orphans
+ExecStop=/usr/bin/docker compose -f docker-compose.yml down
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

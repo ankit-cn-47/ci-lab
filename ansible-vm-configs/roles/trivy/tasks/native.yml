@@ -1,0 +1,39 @@
+---
+- name: Download Trivy checksums
+  ansible.builtin.get_url:
+    url: "https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_checksums.txt"
+    dest: "/tmp/trivy-{{ trivy_version }}-checksums.txt"
+    mode: "0644"
+
+- name: Read Trivy checksums
+  ansible.builtin.slurp:
+    src: "/tmp/trivy-{{ trivy_version }}-checksums.txt"
+  register: trivy_checksums_file
+
+- name: Select the Trivy archive checksum
+  ansible.builtin.set_fact:
+    trivy_archive_checksum: >-
+      {{ trivy_checksums_file.content | b64decode
+      | regex_findall('(?m)^([0-9a-f]{64})\\s+trivy_'
+      ~ trivy_version ~ '_Linux-64bit\\.tar\\.gz$') | first }}
+
+- name: Validate the Trivy archive checksum
+  ansible.builtin.assert:
+    that:
+      - trivy_archive_checksum | length == 64
+
+- name: Download Trivy archive
+  ansible.builtin.get_url:
+    url: "https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_Linux-64bit.tar.gz"
+    dest: "/tmp/trivy-{{ trivy_version }}-Linux-64bit.tar.gz"
+    checksum: "sha256:{{ trivy_archive_checksum }}"
+    mode: "0644"
+
+- name: Install native Trivy
+  ansible.builtin.unarchive:
+    src: "/tmp/trivy-{{ trivy_version }}-Linux-64bit.tar.gz"
+    dest: /usr/local/bin
+    remote_src: true
+    include:
+      - trivy
+    creates: /usr/local/bin/trivy

@@ -1,0 +1,65 @@
+---
+- name: Install native OWASP ZAP packages
+  ansible.builtin.apt:
+    name:
+      - openjdk-17-jre-headless
+      - curl
+      - tar
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create OWASP ZAP system user
+  ansible.builtin.user:
+    name: zap
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create native OWASP ZAP data directory
+  ansible.builtin.file:
+    path: "{{ owasp_zap_data_dir }}"
+    state: directory
+    owner: zap
+    group: zap
+    mode: "0755"
+
+- name: Download native OWASP ZAP archive
+  ansible.builtin.get_url:
+    url: "https://github.com/zaproxy/zaproxy/releases/download/v{{ owasp_zap_native_version }}/ZAP_{{ owasp_zap_native_version }}_Linux.tar.gz"
+    dest: "/tmp/ZAP_{{ owasp_zap_native_version }}_Linux.tar.gz"
+    mode: "0644"
+
+- name: Install native OWASP ZAP
+  ansible.builtin.unarchive:
+    src: "/tmp/ZAP_{{ owasp_zap_native_version }}_Linux.tar.gz"
+    dest: /opt
+    remote_src: true
+    owner: zap
+    group: zap
+    creates: "/opt/ZAP_{{ owasp_zap_native_version }}"
+
+- name: Link native OWASP ZAP installation
+  ansible.builtin.file:
+    src: "/opt/ZAP_{{ owasp_zap_native_version }}"
+    dest: /opt/owasp-zap
+    state: link
+
+- name: Install native OWASP ZAP systemd unit
+  ansible.builtin.template:
+    src: owasp-zap-native.service.j2
+    dest: /etc/systemd/system/owasp-zap.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+
+- name: Reload systemd for native OWASP ZAP
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start native OWASP ZAP
+  ansible.builtin.systemd_service:
+    name: owasp-zap
+    enabled: true
+    state: started

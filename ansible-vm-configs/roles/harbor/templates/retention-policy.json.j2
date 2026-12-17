@@ -1,0 +1,38 @@
+{
+  "algorithm": "or",
+  "rules": [
+    {
+      "disabled": false,
+      "action": "retain",
+      "template": {{ harbor_project.retention.template | to_json }},
+      "params": {{ harbor_project.retention.params | to_json }},
+      "tag_selectors": [
+        {
+          "kind": "doublestar",
+          "decoration": "matches",
+          "pattern": {{ harbor_project.retention.tag_pattern | default('**') | to_json }}
+        }
+      ],
+      "scope_selectors": {
+        "repository": [
+          {
+            "kind": "doublestar",
+            "decoration": "repoMatches",
+            "pattern": "**"
+          }
+        ]
+      }
+    }
+  ],
+  "trigger": {
+    "kind": "Schedule",
+    "settings": {
+      "cron": {{ harbor_project.retention.schedule | to_json }}
+    },
+    "references": {}
+  },
+  "scope": {
+    "level": "project",
+    "ref": {{ harbor_project_id | int }}
+  }
+}

@@ -1,0 +1,52 @@
+---
+sonarqube_domain: "sonarqube.{{ lab_domain }}"
+sonarqube_deployment_mode: native
+sonarqube_docker_version: lts-community
+sonarqube_native_version: 25.2.0.49880
+sonarqube_http_addr: 127.0.0.1
+sonarqube_http_port: 9000
+sonarqube_db_name: sonarqube
+sonarqube_db_user: sonarqube
+sonarqube_data_dir: /var/lib/sonarqube
+sonarqube_scanner_version: 6.2.1.4610
+sonarqube_scanner_server_url: "https://{{ sonarqube_domain }}"
+
+owasp_zap_domain: "zap.{{ lab_domain }}"
+owasp_zap_deployment_mode: native
+owasp_zap_docker_version: stable
+owasp_zap_native_version: 2.16.1
+owasp_zap_http_addr: 127.0.0.1
+owasp_zap_http_port: 8080
+owasp_zap_data_dir: /var/lib/owasp-zap
+
+trivy_domain: "trivy.{{ lab_domain }}"
+trivy_deployment_mode: native
+trivy_version: 0.58.1
+trivy_docker_version: 0.58.1
+trivy_report_dir: /var/www/trivy
+trivy_data_dir: /var/lib/trivy
+trivy_scan_targets:
+  - docker.io/library/ubuntu:24.04
+  - docker.io/library/sonarqube:lts-community
+  - ghcr.io/zaproxy/zaproxy:stable
+trivy_elasticsearch_url: http://10.10.10.30:9200
+trivy_elasticsearch_index: trivy-reports
+
+nginx_tls_certificate_dir: /etc/ssl/certs
+nginx_tls_private_key_dir: /etc/ssl/private
+nginx_tls_certificate_extension: crt
+nginx_tls_private_key_extension: key
+nginx_sonarqube_certificate: "{{ nginx_tls_certificate_dir }}/{{ sonarqube_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_sonarqube_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ sonarqube_domain }}.{{ nginx_tls_private_key_extension }}"
+nginx_zap_certificate: "{{ nginx_tls_certificate_dir }}/{{ owasp_zap_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_zap_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ owasp_zap_domain }}.{{ nginx_tls_private_key_extension }}"
+nginx_trivy_certificate: "{{ nginx_tls_certificate_dir }}/{{ trivy_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_trivy_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ trivy_domain }}.{{ nginx_tls_private_key_extension }}"
+
+step_ca_certificates:
+  - name: sonarqube
+    domain: "{{ sonarqube_domain }}"
+  - name: zap
+    domain: "{{ owasp_zap_domain }}"
+  - name: trivy
+    domain: "{{ trivy_domain }}"

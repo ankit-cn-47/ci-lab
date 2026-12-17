@@ -1,0 +1,22 @@
+[Unit]
+Description=SonarQube PostgreSQL
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/docker rm -f sonarqube-postgres
+ExecStart=/usr/bin/docker run --rm --name sonarqube-postgres \
+  --network={{ sonarqube_network_name }} \
+  --network-alias=sonarqube-postgres \
+  -e POSTGRES_DB={{ sonarqube_db_name }} \
+  -e POSTGRES_USER={{ sonarqube_db_user }} \
+  -e POSTGRES_PASSWORD={{ sonarqube_db_password }} \
+  -v {{ sonarqube_data_dir }}/postgres:/var/lib/postgresql/data \
+  postgres:{{ sonarqube_postgres_version }}
+ExecStop=/usr/bin/docker stop sonarqube-postgres
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

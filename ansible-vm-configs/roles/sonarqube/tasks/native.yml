@@ -1,0 +1,103 @@
+---
+- name: Install native SonarQube packages
+  ansible.builtin.apt:
+    name:
+      - openjdk-17-jre-headless
+      - postgresql
+      - python3-psycopg2
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create SonarQube system user
+  ansible.builtin.user:
+    name: sonarqube
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create native SonarQube directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: sonarqube
+    group: sonarqube
+    mode: "0755"
+  loop:
+    - "{{ sonarqube_data_dir }}"
+    - "{{ sonarqube_data_dir }}/data"
+    - "{{ sonarqube_data_dir }}/logs"
+    - "{{ sonarqube_data_dir }}/extensions"
+
+- name: Download native SonarQube archive
+  ansible.builtin.get_url:
+    url: "https://binaries.sonarsource.com/Distribution/sonarqube/sonarqube-{{ sonarqube_native_version }}.zip"
+    dest: "/tmp/sonarqube-{{ sonarqube_native_version }}.zip"
+    mode: "0644"
+
+- name: Install native SonarQube
+  ansible.builtin.unarchive:
+    src: "/tmp/sonarqube-{{ sonarqube_native_version }}.zip"
+    dest: /opt
+    remote_src: true
+    owner: sonarqube
+    group: sonarqube
+    creates: "/opt/sonarqube-{{ sonarqube_native_version }}"
+
+- name: Link native SonarQube installation
+  ansible.builtin.file:
+    src: "/opt/sonarqube-{{ sonarqube_native_version }}"
+    dest: /opt/sonarqube
+    state: link
+
+- name: Configure native SonarQube
+  ansible.builtin.template:
+    src: sonar.properties.j2
+    dest: /opt/sonarqube/conf/sonar.properties
+    owner: sonarqube
+    group: sonarqube
+    mode: "0640"
+  no_log: true
+  notify:
+    - Restart SonarQube
+
+- name: Enable PostgreSQL
+  ansible.builtin.systemd_service:
+    name: postgresql
+    enabled: true
+    state: started
+
+- name: Create SonarQube PostgreSQL role
+  community.postgresql.postgresql_user:
+    name: "{{ sonarqube_db_user }}"
+    password: "{{ sonarqube_db_password }}"
+    encrypted: true
+    state: present
+  become_user: postgres
+  no_log: true
+
+- name: Create SonarQube PostgreSQL database
+  community.postgresql.postgresql_db:
+    name: "{{ sonarqube_db_name }}"
+    owner: "{{ sonarqube_db_user }}"
+    state: present
+  become_user: postgres
+
+- name: Install native SonarQube systemd unit
+  ansible.builtin.template:
+    src: sonarqube-native.service.j2
+    dest: /etc/systemd/system/sonarqube.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+
+- name: Reload systemd for native SonarQube
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start native SonarQube
+  ansible.builtin.systemd_service:
+    name: sonarqube
+    enabled: true
+    state: started

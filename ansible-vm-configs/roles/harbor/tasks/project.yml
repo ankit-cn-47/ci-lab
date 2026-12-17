@@ -1,0 +1,76 @@
+---
+- name: Create Harbor project {{ harbor_project.name }}
+  ansible.builtin.uri:
+    url: "https://{{ harbor_domain }}/api/v2.0/projects"
+    method: POST
+    user: admin
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: true
+    headers:
+      Content-Type: application/json
+    body_format: json
+    body:
+      project_name: "{{ harbor_project.name }}"
+      metadata:
+        public: "{{ harbor_project.public | default(false) | ternary('true', 'false') }}"
+    status_code:
+      - 201
+      - 409
+  no_log: true
+
+- name: Read Harbor project {{ harbor_project.name }}
+  ansible.builtin.uri:
+    url: "https://{{ harbor_domain }}/api/v2.0/projects/{{ harbor_project.name | urlencode }}?is_resource_name=true"
+    method: GET
+    user: admin
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: true
+    return_content: true
+    status_code: 200
+  register: harbor_project_response
+  no_log: true
+
+- name: Set Harbor project and retention identifiers
+  ansible.builtin.set_fact:
+    harbor_project_id: "{{ harbor_project_response.json.project_id }}"
+    harbor_retention_id: >-
+      {{ harbor_project_response.json.metadata.retention_id
+         | default('') }}
+
+- name: Create Harbor retention policy for {{ harbor_project.name }}
+  ansible.builtin.uri:
+    url: "https://{{ harbor_domain }}/api/v2.0/retentions"
+    method: POST
+    user: admin
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: true
+    headers:
+      Content-Type: application/json
+    body_format: json
+    body: "{{ lookup('template', 'retention-policy.json.j2') | from_json }}"
+    status_code: 201
+  when:
+    - harbor_project.retention.enabled | default(false)
+    - harbor_retention_id | length == 0
+  no_log: true
+
+- name: Update Harbor retention policy for {{ harbor_project.name }}
+  ansible.builtin.uri:
+    url: "https://{{ harbor_domain }}/api/v2.0/retentions/{{ harbor_retention_id }}"
+    method: PUT
+    user: admin
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: true
+    headers:
+      Content-Type: application/json
+    body_format: json
+    body: "{{ lookup('template', 'retention-policy.json.j2') | from_json }}"
+    status_code: 200
+  when:
+    - harbor_project.retention.enabled | default(false)
+    - harbor_retention_id | length > 0
+  no_log: true

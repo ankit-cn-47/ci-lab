@@ -1,0 +1,21 @@
+[Unit]
+Description=OWASP ZAP Webswing
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/docker rm -f owasp-zap
+ExecStart=/usr/bin/docker run --rm --name owasp-zap \
+  --user zap \
+  --shm-size=1g \
+  -p {{ owasp_zap_http_addr }}:{{ owasp_zap_http_port }}:8080 \
+  -v {{ owasp_zap_data_dir }}:/home/zap/.ZAP \
+  ghcr.io/zaproxy/zaproxy:{{ owasp_zap_docker_version }} \
+  zap-webswing.sh
+ExecStop=/usr/bin/docker stop owasp-zap
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

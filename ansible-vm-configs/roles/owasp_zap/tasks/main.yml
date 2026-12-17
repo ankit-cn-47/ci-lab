@@ -1,0 +1,9 @@
+---
+- name: Validate OWASP ZAP deployment mode
+  ansible.builtin.assert:
+    that:
+      - owasp_zap_deployment_mode in ['native', 'docker']
+    fail_msg: owasp_zap_deployment_mode must be native or docker.
+
+- name: Load the selected OWASP ZAP deployment tasks
+  ansible.builtin.include_tasks: "{{ owasp_zap_deployment_mode }}.yml"
