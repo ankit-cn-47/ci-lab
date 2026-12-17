@@ -286,6 +286,61 @@ def ensure_vm(conn, cfg: dict[str, Any], vm: dict[str, Any], dry_run: bool = Fal
     print(f"  VM {name}: started")
 
 
+def edit_vm_resources(
+    domain,
+    *,
+    vcpus: int | None = None,
+    memory_gb: float | None = None,
+    disk_gb: float | None = None,
+) -> None:
+    active = domain.isActive()
+    affect = libvirt.VIR_DOMAIN_AFFECT_LIVE if active else 0
+    affect |= libvirt.VIR_DOMAIN_AFFECT_CONFIG
+
+    try:
+        if vcpus is not None:
+            if active:
+                domain.setVcpusFlags(
+                    vcpus,
+                    libvirt.VIR_DOMAIN_VCPU_MAXIMUM | libvirt.VIR_DOMAIN_AFFECT_LIVE,
+                )
+            domain.setVcpusFlags(
+                vcpus,
+                libvirt.VIR_DOMAIN_VCPU_MAXIMUM | libvirt.VIR_DOMAIN_AFFECT_CONFIG,
+            )
+            domain.setVcpusFlags(vcpus, affect)
+
+        if memory_gb is not None:
+            memory_mib = int(float(memory_gb) * 1024)
+            if active:
+                domain.setMemoryFlags(
+                    memory_mib,
+                    libvirt.VIR_DOMAIN_MEM_MAXIMUM | libvirt.VIR_DOMAIN_AFFECT_LIVE,
+                )
+            domain.setMemoryFlags(
+                memory_mib,
+                libvirt.VIR_DOMAIN_MEM_MAXIMUM | libvirt.VIR_DOMAIN_AFFECT_CONFIG,
+            )
+            domain.setMemoryFlags(memory_mib, affect)
+
+        if disk_gb is not None:
+            desired_bytes = int(float(disk_gb) * 1024 ** 3)
+            if active:
+                current_bytes = domain.blockInfo("vda")[0]
+                if desired_bytes < current_bytes:
+                    die(f"Disk size cannot be reduced from {current_bytes} to {desired_bytes} bytes.")
+                if desired_bytes > current_bytes:
+                    domain.blockResize(
+                        "vda",
+                        desired_bytes,
+                        libvirt.VIR_DOMAIN_BLOCK_RESIZE_BYTES,
+                    )
+            else:
+                die("Disk resize requires a running VM; start it before editing disk_gb.")
+    except libvirt.libvirtError as exc:
+        die(f"Unable to edit VM resources: {exc}")
+
+
 def existing_vm_mac(conn, vm_name: str, network_name: str) -> str | None:
     domain = find_vm(conn, vm_name)
     if domain is None:

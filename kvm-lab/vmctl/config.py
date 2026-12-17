@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,84 @@ def read_ssh_authorized_keys_file(path: str) -> list[str]:
 def stable_mac_address(vm_name: str) -> str:
     suffix = hashlib.sha256(vm_name.encode("utf-8")).hexdigest()[:6]
     return "52:54:00:" + ":".join(suffix[i:i + 2] for i in range(0, 6, 2))
+
+
+def valid_hostname(hostname: str) -> bool:
+    if len(hostname) > 253 or hostname.endswith("."):
+        return False
+    labels = hostname.rstrip(".").split(".")
+    return all(
+        label
+        and len(label) <= 63
+        and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+        for label in labels
+    )
+
+
+def edit_config_file(
+    path: Path,
+    vm_name: str,
+    updates: dict[str, Any],
+) -> None:
+    if yaml is None:
+        die("PyYAML is required for configuration editing.")
+
+    try:
+        text = path.read_text(encoding="utf-8")
+        root = yaml.compose(text)
+    except (OSError, yaml.YAMLError) as exc:
+        die(f"Unable to edit {path}: {exc}")
+
+    if root is None:
+        die(f"Configuration is empty: {path}")
+
+    def mapping_value(node, key: str):
+        if not hasattr(node, "value"):
+            return None
+        for key_node, value_node in node.value:
+            if key_node.value == key:
+                return value_node
+        return None
+
+    vms_node = mapping_value(root, "vms")
+    vm_node = None
+    if vms_node is not None:
+        for item_node in vms_node.value:
+            name_node = mapping_value(item_node, "name")
+            if name_node is not None and name_node.value == vm_name:
+                vm_node = item_node
+                break
+    if vm_node is None:
+        die(f"VM {vm_name} is not defined in {path}")
+
+    replacements: list[tuple[int, int, str]] = []
+    for key, value in updates.items():
+        target_node = vm_node
+        if key == "hostname":
+            target_node = mapping_value(vm_node, "cloud_init")
+            if target_node is None:
+                die(f"{vm_name}.cloud_init is missing from {path}")
+            target_node = mapping_value(target_node, "hostname")
+        else:
+            target_node = mapping_value(vm_node, key)
+
+        if target_node is None:
+            die(f"{vm_name}.{key} is missing from {path}")
+        scalar = yaml.safe_dump(
+            value,
+            default_flow_style=True,
+            sort_keys=False,
+        ).splitlines()[0]
+        replacements.append(
+            (target_node.start_mark.index, target_node.end_mark.index, scalar)
+        )
+
+    for start, end, scalar in sorted(replacements, reverse=True):
+        text = text[:start] + scalar + text[end:]
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        die(f"Unable to update {path}: {exc}")
 
 
 def validate_config(cfg: dict[str, Any]) -> list[str]:
@@ -167,6 +246,10 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
         vm = merge_defaults(raw_vm, defaults)
         name = vm.get("name")
         cloud_init = vm.get("cloud_init", {})
+        if isinstance(cloud_init, dict) and cloud_init.get("hostname"):
+            hostname = cloud_init["hostname"]
+            if not isinstance(hostname, str) or not valid_hostname(hostname):
+                errors.append(f"{name or idx}.cloud_init.hostname is invalid.")
         if isinstance(cloud_init, dict) and cloud_init.get("ssh_authorized_keys_file"):
             key_file = cloud_init["ssh_authorized_keys_file"]
             if not isinstance(key_file, str):

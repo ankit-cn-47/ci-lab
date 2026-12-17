@@ -217,10 +217,8 @@ cloud_init:
   username: lab
   packages:
     - qemu-guest-agent
-    - docker.io
   runcmd:
     - systemctl enable --now qemu-guest-agent
-    - systemctl enable --now docker
 ```
 
 Supported cloud-init fields in v1:
@@ -304,10 +302,10 @@ receive a stable generated MAC address.
 
 ### Dedicated service VMs
 
-`lab-dns` and `lab-sonarqube` are provisioned as clean Ubuntu VMs. Cloud-init
-only creates the `lab` account, installs its SSH key, and enables the QEMU
-guest agent; it does not install Docker, Technitium, SonarQube, or PostgreSQL.
-Install and configure those services later with Ansible.
+The VM provisioner creates clean Ubuntu guests. Cloud-init creates the `lab`
+account, installs its SSH key, and enables the QEMU guest agent; application
+stacks and Docker are configured separately by the Ansible project in the
+sibling `ansible-vm-configs` directory.
 
 The network is configured to forward `lab.home.arpa` DNS queries to
 Technitium at `10.10.10.2`. Until Ansible installs and starts Technitium,

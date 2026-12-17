@@ -3,12 +3,16 @@ from contextlib import redirect_stdout
 import io
 import tempfile
 import xml.etree.ElementTree as ET
+import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import libvirt
 import yaml
 
 import vmctl
+from vmctl import cli
 
 
 class FakeNetwork:
@@ -152,6 +156,214 @@ class DhcpReservationTests(unittest.TestCase):
             network.find("./dns/forwarder").attrib,
             {"domain": "lab.home.arpa", "addr": "10.10.10.2"},
         )
+
+    def test_remove_dhcp_reservation_deletes_matching_mac(self) -> None:
+        network = FakeNetwork(
+            "<network><ip><dhcp>"
+            "<host mac='52:54:00:01:bc:d8' ip='10.10.10.40'/>"
+            "<host mac='52:54:00:90:5c:47' ip='10.10.10.10'/>"
+            "</dhcp></ip></network>"
+        )
+
+        with redirect_stdout(io.StringIO()):
+            removed = vmctl.remove_dhcp_reservation(
+                network,
+                "lab-scanner",
+                "52:54:00:01:bc:d8",
+            )
+
+        self.assertTrue(removed)
+        hosts = ET.fromstring(network.xml).findall("./ip/dhcp/host")
+        self.assertEqual(
+            [host.get("mac") for host in hosts],
+            ["52:54:00:90:5c:47"],
+        )
+
+    def test_remove_dhcp_lease_entries_preserves_other_macs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            status_path = Path(tmp) / "network.status"
+            status_path.write_text(
+                json.dumps(
+                    [
+                        {"mac-address": "52:54:00:01:bc:d8", "ip-address": "10.10.10.184"},
+                        {"mac-address": "52:54:00:90:5c:47", "ip-address": "10.10.10.10"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            removed = vmctl.remove_dhcp_lease_entries(
+                status_path,
+                "52:54:00:01:bc:d8",
+            )
+
+            self.assertEqual(removed, 1)
+            entries = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                [entry["mac-address"] for entry in entries],
+                ["52:54:00:90:5c:47"],
+            )
+
+    def test_delete_parser_accepts_one_vm_name(self) -> None:
+        args = cli.build_parser().parse_args(
+            ["delete", "examples/lab.yaml", "lab-scanner", "--yes"]
+        )
+
+        self.assertEqual(args.config, "examples/lab.yaml")
+        self.assertEqual(args.vm_name, "lab-scanner")
+        self.assertTrue(args.yes)
+
+    def test_edit_parser_accepts_vm_changes(self) -> None:
+        args = cli.build_parser().parse_args(
+            [
+                "edit",
+                "examples/lab.yaml",
+                "lab-scanner",
+                "--hostname",
+                "lab-scanner",
+                "--ip",
+                "10.10.10.40",
+                "--vcpus",
+                "6",
+                "--memory-gb",
+                "10",
+                "--disk-gb",
+                "120",
+                "--yes",
+            ]
+        )
+
+        self.assertEqual(args.vm_name, "lab-scanner")
+        self.assertEqual(args.hostname, "lab-scanner")
+        self.assertEqual(args.ip, "10.10.10.40")
+        self.assertEqual(args.vcpus, 6)
+        self.assertEqual(args.memory_gb, 10.0)
+        self.assertEqual(args.disk_gb, 120.0)
+
+    def test_edit_config_file_preserves_comments_and_unrelated_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "lab.yaml"
+            config_path.write_text(
+                "# keep this comment\n"
+                "vms:\n"
+                "  - name: lab-scanner\n"
+                "    vcpus: 4 # keep this comment\n"
+                "    memory_gb: 8\n"
+                "    disk_gb: 100\n"
+                "    ip: 10.10.10.184\n"
+                "    cloud_init:\n"
+                "      hostname: lab-sonarqube\n"
+                "  - name: lab-ci\n"
+                "    vcpus: 4\n",
+                encoding="utf-8",
+            )
+
+            vmctl.edit_config_file(
+                config_path,
+                "lab-scanner",
+                {
+                    "hostname": "lab-scanner",
+                    "ip": "10.10.10.40",
+                    "vcpus": 6,
+                    "memory_gb": 10,
+                    "disk_gb": 120,
+                },
+            )
+
+            text = config_path.read_text(encoding="utf-8")
+            self.assertIn("# keep this comment", text)
+            self.assertIn("vcpus: 6 # keep this comment", text)
+            config = yaml.safe_load(text)
+            scanner = config["vms"][0]
+            self.assertEqual(scanner["vcpus"], 6)
+            self.assertEqual(scanner["memory_gb"], 10)
+            self.assertEqual(scanner["disk_gb"], 120)
+            self.assertEqual(scanner["ip"], "10.10.10.40")
+            self.assertEqual(scanner["cloud_init"]["hostname"], "lab-scanner")
+
+    def test_edit_vm_resources_updates_live_and_persistent_values(self) -> None:
+        domain = mock.Mock()
+        domain.isActive.return_value = True
+        domain.blockInfo.return_value = (100 * 1024 ** 3, 0, 0)
+
+        vmctl.edit_vm_resources(
+            domain,
+            vcpus=6,
+            memory_gb=10,
+            disk_gb=120,
+        )
+
+        domain.setVcpusFlags.assert_any_call(
+            6,
+            libvirt.VIR_DOMAIN_VCPU_MAXIMUM | libvirt.VIR_DOMAIN_AFFECT_LIVE,
+        )
+        domain.setVcpusFlags.assert_any_call(
+            6,
+            libvirt.VIR_DOMAIN_VCPU_MAXIMUM | libvirt.VIR_DOMAIN_AFFECT_CONFIG,
+        )
+        domain.setVcpusFlags.assert_any_call(
+            6,
+            libvirt.VIR_DOMAIN_AFFECT_LIVE | libvirt.VIR_DOMAIN_AFFECT_CONFIG,
+        )
+        domain.setMemoryFlags.assert_any_call(
+            10 * 1024,
+            libvirt.VIR_DOMAIN_MEM_MAXIMUM | libvirt.VIR_DOMAIN_AFFECT_LIVE,
+        )
+        domain.blockResize.assert_called_once_with(
+            "vda",
+            120 * 1024 ** 3,
+            libvirt.VIR_DOMAIN_BLOCK_RESIZE_BYTES,
+        )
+
+    def test_delete_cleans_only_selected_vm(self) -> None:
+        config = {
+            "libvirt": {
+                "uri": "qemu:///system",
+                "storage_pool": "default",
+            },
+            "network": {"name": "devops-lab-network"},
+            "defaults": {},
+            "vms": [
+                {"name": "lab-ci", "ip": "10.10.10.10"},
+                {"name": "lab-scanner", "ip": "10.10.10.40"},
+            ],
+        }
+        conn = mock.Mock()
+        net = mock.Mock()
+        conn.networkLookupByName.return_value = net
+        pool = mock.Mock()
+        args = SimpleNamespace(
+            config="examples/lab.yaml",
+            vm_name="lab-scanner",
+            yes=True,
+        )
+
+        with (
+            mock.patch.object(cli, "load_config", return_value=config),
+            mock.patch.object(cli, "validate_config", return_value=[]),
+            mock.patch.object(cli, "connect", return_value=conn),
+            mock.patch.object(cli, "existing_vm_mac", return_value="52:54:00:01:bc:d8"),
+            mock.patch.object(cli, "storage_pool", return_value=pool),
+            mock.patch.object(cli, "pool_path", return_value=Path("/var/lib/libvirt/images")),
+            mock.patch.object(cli, "destroy_vm") as destroy_vm,
+            mock.patch.object(cli, "network_exists", return_value=True),
+            mock.patch.object(cli, "remove_dhcp_reservation") as remove_reservation,
+            mock.patch.object(cli, "cleanup_dhcp_lease", return_value=True),
+        ):
+            with redirect_stdout(io.StringIO()):
+                cli.cmd_delete(args)
+
+        destroy_vm.assert_called_once_with(
+            conn,
+            "lab-scanner",
+            Path("/var/lib/libvirt/images"),
+        )
+        remove_reservation.assert_called_once_with(
+            net,
+            "lab-scanner",
+            "52:54:00:01:bc:d8",
+        )
+        conn.close.assert_called_once_with()
 
     def test_existing_network_dns_update_preserves_other_network_settings(self) -> None:
         config = vmctl.load_config(Path("examples/lab.yaml"))

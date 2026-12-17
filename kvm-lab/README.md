@@ -11,7 +11,7 @@ It creates:
 - configurable vCPU/RAM/disk/name/IP
 - VM autostart
 - idempotent `apply`
-- `plan`, `validate`, `status`, and `destroy`
+- `plan`, `validate`, `status`, `edit`, `delete`, and `destroy`
 
 The intended use is a local enterprise/platform-engineering lab on Linux/Zorin OS.
 
@@ -187,6 +187,44 @@ Use `--yes` to skip the confirmation:
 sudo -E env HOME="$HOME" .venv/bin/python vmctl.py destroy examples/lab.yaml --yes
 ```
 
+## 9. Delete one VM
+
+To remove one VM from the configuration without deleting the shared network or
+other VMs:
+
+```bash
+sudo -E env HOME="$HOME" .venv/bin/python vmctl.py delete examples/lab.yaml lab-scanner
+```
+
+The command removes the selected VM, its generated qcow2 disk and seed ISO,
+its DHCP reservation, and any stale DHCP lease entry for its MAC address. It
+does not change the YAML configuration or remove other VMs. Use `--yes` to skip
+the confirmation.
+
+## 10. Edit one VM
+
+Edit values in the YAML configuration and reconcile one VM:
+
+```bash
+sudo -E env HOME="$HOME" .venv/bin/python vmctl.py edit examples/lab.yaml lab-scanner \
+  --hostname lab-scanner \
+  --ip 10.10.10.40 \
+  --vcpus 4 \
+  --memory-gb 8 \
+  --disk-gb 100
+```
+
+The command updates the YAML file and the selected live/persistent VM:
+
+- `--hostname` changes the guest hostname over SSH.
+- `--ip` updates the libvirt DHCP reservation, clears stale DHCP state, and
+  reboots the guest to renew its address.
+- `--vcpus` and `--memory-gb` update live and persistent domain resources.
+- `--disk-gb` can grow the virtual disk; it cannot shrink it.
+
+Use `--yes` to skip confirmation. Resource changes do not resize guest
+partitions or filesystems; use the guest's normal filesystem tools for that.
+
 ## Configuration
 
 ### VM
@@ -282,9 +320,9 @@ When these DNS settings change on an existing network, `vmctl apply` briefly
 restarts the network to apply them; guest network connectivity is interrupted
 while it is recreated.
 
-Changing a VM's configured IP updates its reservation. Reservations for VMs
-removed from the spec are not automatically deleted, so review the libvirt
-network definition if you remove VMs from the configuration.
+Changing a VM's configured IP updates its reservation. Use `vmctl delete` to
+remove an individual VM and its reservation. Reservations for VMs removed
+from the spec are not automatically deleted by `apply`.
 
 Run `sudo -E env HOME="$HOME" .venv/bin/python vmctl.py apply examples/lab.yaml`
 to create or update the network and VMs. Existing VMs keep their current

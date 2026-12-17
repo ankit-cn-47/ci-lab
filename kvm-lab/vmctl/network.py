@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any
 
 try:
@@ -162,6 +164,133 @@ def reconcile_dhcp_reservations(
                 die(f"Failed to add DHCP reservation for {name} ({ip}): {exc}")
 
         current_hosts = ET.fromstring(net.XMLDesc(0)).findall("./ip/dhcp/host")
+
+
+def remove_dhcp_reservation(
+    net,
+    name: str,
+    mac: str,
+    dry_run: bool = False,
+) -> bool:
+    current_root = ET.fromstring(net.XMLDesc(0))
+    matching_hosts = [
+        host
+        for host in current_root.findall("./ip/dhcp/host")
+        if host.get("mac", "").lower() == mac.lower()
+    ]
+    if not matching_hosts:
+        print(f"  DHCP reservation {name}: absent")
+        return False
+
+    print(f"  DHCP reservation {name}: remove")
+    if dry_run:
+        return True
+
+    flags = 0
+    if net.isPersistent():
+        flags |= libvirt.VIR_NETWORK_UPDATE_AFFECT_CONFIG
+    if net.isActive():
+        flags |= libvirt.VIR_NETWORK_UPDATE_AFFECT_LIVE
+
+    selector = f"<host mac='{mac}'/>"
+    try:
+        net.update(
+            libvirt.VIR_NETWORK_UPDATE_COMMAND_DELETE,
+            libvirt.VIR_NETWORK_SECTION_IP_DHCP_HOST,
+            0,
+            selector,
+            flags,
+        )
+    except libvirt.libvirtError as exc:
+        die(f"Failed to remove DHCP reservation for {name}: {exc}")
+    return True
+
+
+def dhcp_reservation_ip(net, mac: str) -> str | None:
+    root = ET.fromstring(net.XMLDesc(0))
+    for host in root.findall("./ip/dhcp/host"):
+        if host.get("mac", "").lower() == mac.lower() and host.get("ip"):
+            return host.get("ip")
+    return None
+
+
+def dhcp_status_path(net) -> Path | None:
+    root = ET.fromstring(net.XMLDesc(0))
+    bridge = root.findtext("./bridge")
+    if not bridge:
+        return None
+    return Path("/var/lib/libvirt/dnsmasq") / f"{bridge}.status"
+
+
+def remove_dhcp_lease_entries(status_path: Path, mac: str) -> int:
+    if not status_path.exists():
+        return 0
+
+    try:
+        entries = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"Unable to read DHCP lease status {status_path}: {exc}")
+
+    if not isinstance(entries, list):
+        die(f"DHCP lease status has an unexpected format: {status_path}")
+
+    remaining = [
+        entry
+        for entry in entries
+        if not (
+            isinstance(entry, dict)
+            and entry.get("mac-address", "").lower() == mac.lower()
+        )
+    ]
+    removed = len(entries) - len(remaining)
+    if removed:
+        try:
+            status_path.write_text(
+                json.dumps(remaining, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            die(f"Unable to update DHCP lease status {status_path}: {exc}")
+    return removed
+
+
+def cleanup_dhcp_lease(net, mac: str) -> bool:
+    status_path = dhcp_status_path(net)
+    if status_path is None or not status_path.exists():
+        return False
+
+    try:
+        entries = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"Unable to read DHCP lease status {status_path}: {exc}")
+
+    if not isinstance(entries, list):
+        die(f"DHCP lease status has an unexpected format: {status_path}")
+
+    has_entry = any(
+        isinstance(entry, dict)
+        and entry.get("mac-address", "").lower() == mac.lower()
+        for entry in entries
+    )
+    if not has_entry:
+        return False
+
+    was_active = net.isActive()
+    if was_active:
+        try:
+            net.destroy()
+        except libvirt.libvirtError as exc:
+            die(f"Failed to stop network while cleaning DHCP leases: {exc}")
+
+    try:
+        remove_dhcp_lease_entries(status_path, mac)
+    finally:
+        if was_active:
+            try:
+                net.create()
+            except libvirt.libvirtError as exc:
+                die(f"Failed to restart network after cleaning DHCP leases: {exc}")
+    return True
 
 
 def ensure_network(

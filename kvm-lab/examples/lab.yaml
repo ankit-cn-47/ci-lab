@@ -48,13 +48,13 @@ vms:
       runcmd:
         - systemctl enable --now qemu-guest-agent
 
-  - name: lab-sonarqube
+  - name: lab-scanner
     vcpus: 4
     memory_gb: 8
     disk_gb: 100
     ip: 10.10.10.40
     cloud_init:
-      hostname: lab-sonarqube
+      hostname: lab-scanner
       username: lab
       ssh_authorized_keys_file: ~/.ssh/id_ed25519.pub
       packages:

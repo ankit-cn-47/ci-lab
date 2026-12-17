@@ -4,6 +4,7 @@ from .cli import main
 from .config import (
     DEFAULTS,
     die,
+    edit_config_file,
     get,
     load_config,
     merge_defaults,
@@ -14,8 +15,12 @@ from .config import (
 )
 from .network import (
     ensure_network,
+    cleanup_dhcp_lease,
+    dhcp_reservation_ip,
     network_exists,
     network_xml,
+    remove_dhcp_lease_entries,
+    remove_dhcp_reservation,
     reconcile_dhcp_reservations,
     reconcile_network_dns_xml,
 )
@@ -24,6 +29,7 @@ from .virt import (
     connect,
     create_cloud_init_iso,
     destroy_vm,
+    edit_vm_resources,
     ensure_qcow_disk,
     ensure_vm,
     existing_vm_mac,
@@ -39,6 +45,7 @@ from .virt import (
 __all__ = [
     "DEFAULTS",
     "die",
+    "edit_config_file",
     "get",
     "load_config",
     "merge_defaults",
@@ -50,6 +57,10 @@ __all__ = [
     "network_xml",
     "reconcile_network_dns_xml",
     "reconcile_dhcp_reservations",
+    "remove_dhcp_reservation",
+    "remove_dhcp_lease_entries",
+    "cleanup_dhcp_lease",
+    "dhcp_reservation_ip",
     "ensure_network",
     "connect",
     "storage_pool",
@@ -63,6 +74,7 @@ __all__ = [
     "vm_exists",
     "vm_xml",
     "ensure_vm",
+    "edit_vm_resources",
     "existing_vm_mac",
     "destroy_vm",
     "main",

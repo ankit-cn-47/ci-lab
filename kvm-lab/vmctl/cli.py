@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import shutil
+import subprocess
+from copy import deepcopy
 from pathlib import Path
 
 try:
@@ -9,9 +12,34 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     libvirt = None
 
-from .config import die, load_config, merge_defaults, require_libvirt, stable_mac_address, validate_config
-from .network import ensure_network, network_exists
-from .virt import connect, destroy_vm, ensure_vm, existing_vm_mac, pool_path, storage_pool, vm_exists
+from .config import (
+    die,
+    edit_config_file,
+    load_config,
+    merge_defaults,
+    require_libvirt,
+    stable_mac_address,
+    validate_config,
+)
+from .network import (
+    cleanup_dhcp_lease,
+    dhcp_reservation_ip,
+    ensure_network,
+    network_exists,
+    reconcile_dhcp_reservations,
+    remove_dhcp_reservation,
+)
+from .virt import (
+    connect,
+    destroy_vm,
+    edit_vm_resources,
+    ensure_vm,
+    existing_vm_mac,
+    find_vm,
+    pool_path,
+    storage_pool,
+    vm_exists,
+)
 
 
 def cmd_validate(args) -> None:
@@ -118,6 +146,173 @@ def cmd_destroy(args) -> None:
         conn.close()
 
 
+def cmd_delete(args) -> None:
+    cfg = load_config(Path(args.config))
+    errors = validate_config(cfg)
+    if errors:
+        for e in errors:
+            print(f"ERROR: {e}")
+        raise SystemExit(1)
+
+    raw_vm = next(
+        (vm for vm in cfg["vms"] if isinstance(vm, dict) and vm.get("name") == args.vm_name),
+        None,
+    )
+    if raw_vm is None:
+        die(f"VM {args.vm_name} is not defined in {args.config}")
+    vm = merge_defaults(raw_vm, cfg.get("defaults", {}))
+
+    if not args.yes:
+        answer = input(
+            f"Delete VM {vm['name']} and its generated disk/seed? [y/N] "
+        )
+        if answer.lower() != "y":
+            print("Cancelled.")
+            return
+
+    conn = connect(cfg["libvirt"].get("uri", "qemu:///system"))
+    try:
+        network_name = cfg["network"]["name"]
+        mac = existing_vm_mac(conn, vm["name"], network_name)
+        if mac is None:
+            mac = stable_mac_address(vm["name"])
+
+        pool = storage_pool(conn, cfg["libvirt"].get("storage_pool", "default"))
+        destroy_vm(conn, vm["name"], pool_path(pool))
+
+        if network_exists(conn, network_name):
+            net = conn.networkLookupByName(network_name)
+            remove_dhcp_reservation(net, vm["name"], mac)
+            if cleanup_dhcp_lease(net, mac):
+                print(f"  DHCP lease {vm['name']}: removed")
+    finally:
+        conn.close()
+
+
+def cmd_edit(args) -> None:
+    cfg = load_config(Path(args.config))
+    errors = validate_config(cfg)
+    if errors:
+        for e in errors:
+            print(f"ERROR: {e}")
+        raise SystemExit(1)
+
+    raw_vm = next(
+        (vm for vm in cfg["vms"] if isinstance(vm, dict) and vm.get("name") == args.vm_name),
+        None,
+    )
+    if raw_vm is None:
+        die(f"VM {args.vm_name} is not defined in {args.config}")
+
+    updates = {
+        key: value
+        for key, value in (
+            ("hostname", args.hostname),
+            ("ip", args.ip),
+            ("vcpus", args.vcpus),
+            ("memory_gb", args.memory_gb),
+            ("disk_gb", args.disk_gb),
+        )
+        if value is not None
+    }
+    if not updates:
+        die("Specify at least one of --hostname, --ip, --vcpus, --memory-gb, or --disk-gb.")
+
+    desired_cfg = deepcopy(cfg)
+    desired_vm = next(vm for vm in desired_cfg["vms"] if vm["name"] == args.vm_name)
+    desired_vm.update(
+        {
+            key: value
+            for key, value in updates.items()
+            if key in {"ip", "vcpus", "memory_gb", "disk_gb"}
+        }
+    )
+    if "hostname" in updates:
+        desired_vm.setdefault("cloud_init", {})["hostname"] = updates["hostname"]
+    errors = validate_config(desired_cfg)
+    if errors:
+        for e in errors:
+            print(f"ERROR: {e}")
+        raise SystemExit(1)
+
+    if not args.yes:
+        answer = input(f"Edit VM {args.vm_name}? [y/N] ")
+        if answer.lower() != "y":
+            print("Cancelled.")
+            return
+
+    conn = connect(cfg["libvirt"].get("uri", "qemu:///system"))
+    try:
+        domain = find_vm(conn, args.vm_name)
+        if domain is None:
+            die(f"VM {args.vm_name} does not exist")
+
+        network_name = cfg["network"]["name"]
+        mac = existing_vm_mac(conn, args.vm_name, network_name)
+        if mac is None:
+            die(f"VM {args.vm_name} has no interface on network {network_name}")
+
+        network = conn.networkLookupByName(network_name)
+        old_ip = dhcp_reservation_ip(network, mac)
+        current_vm = merge_defaults(raw_vm, cfg.get("defaults", {}))
+        old_hostname = current_vm.get("cloud_init", {}).get("hostname", args.vm_name)
+        new_hostname = updates.get("hostname")
+
+        if new_hostname and old_hostname != new_hostname:
+            if not old_ip:
+                die(f"Cannot set hostname because {args.vm_name} has no DHCP reservation.")
+            if shutil.which("ssh") is None:
+                die("ssh is required to edit the guest hostname.")
+            username = current_vm.get("cloud_init", {}).get(
+                "username",
+                current_vm.get("username", "lab"),
+            )
+            guest_command = (
+                f"sudo hostnamectl set-hostname --static {new_hostname} && "
+                f"sudo sed -i 's/{old_hostname}/{new_hostname}/g' /etc/hosts"
+            )
+            result = subprocess.run(
+                [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    "-o",
+                    "ConnectTimeout=10",
+                    f"{username}@{old_ip}",
+                    guest_command,
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if result.returncode != 0:
+                die(f"Unable to set guest hostname: {result.stderr.strip()}")
+
+        edit_vm_resources(
+            domain,
+            vcpus=updates.get("vcpus"),
+            memory_gb=updates.get("memory_gb"),
+            disk_gb=updates.get("disk_gb"),
+        )
+
+        if "ip" in updates:
+            if not old_ip or old_ip != updates["ip"]:
+                reconcile_dhcp_reservations(
+                    network,
+                    [(args.vm_name, mac, updates["ip"])],
+                )
+                cleanup_dhcp_lease(network, mac)
+                domain.reboot()
+
+        edit_config_file(Path(args.config), args.vm_name, updates)
+        print(f"  VM {args.vm_name}: edited")
+    finally:
+        conn.close()
+
+
 def cmd_status(args) -> None:
     require_libvirt()
     conn = connect(args.uri)
@@ -164,6 +359,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("config")
     p.add_argument("--yes", action="store_true")
     p.set_defaults(func=cmd_destroy)
+
+    p = sub.add_parser("delete")
+    p.add_argument("config")
+    p.add_argument("vm_name")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_delete)
+
+    p = sub.add_parser("edit")
+    p.add_argument("config")
+    p.add_argument("vm_name")
+    p.add_argument("--hostname")
+    p.add_argument("--ip")
+    p.add_argument("--vcpus", type=int)
+    p.add_argument("--memory-gb", type=float)
+    p.add_argument("--disk-gb", type=float)
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_edit)
 
     p = sub.add_parser("status")
     p.add_argument("--uri", default="qemu:///system")
