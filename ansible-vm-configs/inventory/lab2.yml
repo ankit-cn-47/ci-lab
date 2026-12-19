@@ -83,6 +83,58 @@ vms:
         phase: services
         tags: [nginx]
 
+  lab2-observability:
+    ip: 172.30.0.30
+    dns_name: lab2-observability
+    groups: [observability, app_servers]
+    roles:
+      - role: prometheus
+        phase: services
+        tags: [prometheus]
+      - role: grafana
+        phase: services
+        tags: [grafana]
+      - role: elasticsearch
+        phase: services
+        tags: [elasticsearch]
+      - role: kibana
+        phase: services
+        tags: [kibana]
+      - role: step_ca_client
+        phase: services
+        tags: [certificates, nginx]
+      - role: observability_nginx
+        phase: services
+        tags: [nginx]
+
+  lab2-scanner:
+    ip: 172.30.0.40
+    dns_name: lab2-scanner
+    groups: [scanner, app_servers]
+    roles:
+      - role: docker
+        phase: services
+        tags: [docker]
+        enabled: >-
+          {{ sonarqube_deployment_mode == 'docker'
+             or owasp_zap_deployment_mode == 'docker'
+             or trivy_deployment_mode == 'docker' }}
+      - role: sonarqube
+        phase: services
+        tags: [sonarqube]
+      - role: owasp_zap
+        phase: services
+        tags: [owasp_zap]
+      - role: trivy
+        phase: services
+        tags: [trivy]
+      - role: step_ca_client
+        phase: services
+        tags: [certificates, nginx]
+      - role: scanner_nginx
+        phase: services
+        tags: [nginx]
+
   kvm-host:
     ansible_connection: local
     groups: [hypervisor]
@@ -107,6 +159,48 @@ services:
   harbor:
     name: harbor
     vm: lab2-harbor
+    scheme: https
+    port: 443
+    path: /
+  prometheus:
+    name: prometheus
+    vm: lab2-observability
+    scheme: https
+    port: 443
+    path: /
+  grafana:
+    name: grafana
+    vm: lab2-observability
+    scheme: https
+    port: 443
+    path: /
+  elasticsearch:
+    name: elasticsearch
+    vm: lab2-observability
+    scheme: https
+    port: 443
+    path: /
+  kibana:
+    name: kibana
+    vm: lab2-observability
+    scheme: https
+    port: 443
+    path: /
+  sonarqube:
+    name: sonarqube
+    vm: lab2-scanner
+    scheme: https
+    port: 443
+    path: /
+  owasp_zap:
+    name: zap
+    vm: lab2-scanner
+    scheme: https
+    port: 443
+    path: /
+  trivy:
+    name: trivy
+    vm: lab2-scanner
     scheme: https
     port: 443
     path: /

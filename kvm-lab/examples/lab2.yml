@@ -60,3 +60,31 @@ vms:
         - qemu-guest-agent
       runcmd:
         - systemctl enable --now qemu-guest-agent
+
+  - name: lab2-observability
+    vcpus: 4
+    memory_gb: 7
+    disk_gb: 200
+    ip: 172.30.0.30
+    cloud_init:
+      hostname: lab2-observability
+      username: lab
+      ssh_authorized_keys_file: ~/.ssh/id_ed25519.pub
+      packages:
+        - qemu-guest-agent
+      runcmd:
+        - systemctl enable --now qemu-guest-agent
+
+  - name: lab2-scanner
+    vcpus: 4
+    memory_gb: 8
+    disk_gb: 100
+    ip: 172.30.0.40
+    cloud_init:
+      hostname: lab2-scanner
+      username: lab
+      ssh_authorized_keys_file: ~/.ssh/id_ed25519.pub
+      packages:
+        - qemu-guest-agent
+      runcmd:
+        - systemctl enable --now qemu-guest-agent

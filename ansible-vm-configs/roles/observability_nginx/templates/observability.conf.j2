@@ -50,6 +50,9 @@ server {
     ssl_certificate {{ nginx_elasticsearch_certificate }};
     ssl_certificate_key {{ nginx_elasticsearch_certificate_key }};
 
+    auth_basic "Lab Elasticsearch";
+    auth_basic_user_file /etc/nginx/elasticsearch.htpasswd;
+
     client_max_body_size 100m;
 
     location / {

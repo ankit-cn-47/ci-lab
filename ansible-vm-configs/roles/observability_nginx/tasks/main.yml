@@ -1,4 +1,56 @@
 ---
+- name: Load Trivy Elasticsearch credentials
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../group_vars/scanner/vault.yml"
+  no_log: true
+
+- name: Require Trivy Elasticsearch credentials
+  ansible.builtin.assert:
+    that:
+      - trivy_elasticsearch_username is defined
+      - trivy_elasticsearch_password is defined
+      - trivy_elasticsearch_username | string | length > 0
+      - trivy_elasticsearch_password | string | length >= 2
+      - "'replace-with-' not in (trivy_elasticsearch_password | string)"
+    fail_msg: >-
+      Set trivy_elasticsearch_username and trivy_elasticsearch_password in
+      group_vars/scanner/vault.yml.
+
+- name: Install Nginx basic-auth prerequisite
+  ansible.builtin.apt:
+    name: apache2-utils
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create Nginx configuration directory
+  ansible.builtin.file:
+    path: /etc/nginx
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure Trivy Elasticsearch basic authentication
+  ansible.builtin.command:
+    argv:
+      - htpasswd
+      - -i
+      - -B
+      - -c
+      - /etc/nginx/elasticsearch.htpasswd
+      - "{{ trivy_elasticsearch_username | string }}"
+    stdin: "{{ trivy_elasticsearch_password | string }}"
+  no_log: true
+  changed_when: false
+
+- name: Set Trivy Elasticsearch basic-auth file permissions
+  ansible.builtin.file:
+    path: /etc/nginx/elasticsearch.htpasswd
+    owner: root
+    group: www-data
+    mode: "0640"
+
 - name: Inspect observability TLS certificate files
   ansible.builtin.stat:
     path: "{{ item }}"

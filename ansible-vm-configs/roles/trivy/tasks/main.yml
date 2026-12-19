@@ -77,6 +77,36 @@
     group: root
     mode: "0644"
 
+- name: Delete existing Trivy Elasticsearch index
+  ansible.builtin.uri:
+    url: "{{ trivy_elasticsearch_url | regex_replace('/+$', '') }}/{{ trivy_elasticsearch_index }}"
+    user: "{{ trivy_elasticsearch_username }}"
+    password: "{{ trivy_elasticsearch_password }}"
+    force_basic_auth: true
+    method: DELETE
+    status_code: [200, 404]
+  no_log: true
+
+- name: Create Trivy Elasticsearch index with stable report mapping
+  ansible.builtin.uri:
+    url: "{{ trivy_elasticsearch_url | regex_replace('/+$', '') }}/{{ trivy_elasticsearch_index }}"
+    user: "{{ trivy_elasticsearch_username | default(omit) }}"
+    password: "{{ trivy_elasticsearch_password | default(omit) }}"
+    force_basic_auth: true
+    method: PUT
+    body_format: json
+    body:
+      mappings:
+        properties:
+          target:
+            type: keyword
+          generated_at:
+            type: date
+          report:
+            type: flattened
+    status_code: [200, 201]
+  no_log: true
+
 - name: Install Trivy systemd units
   ansible.builtin.template:
     src: "{{ item.src }}"

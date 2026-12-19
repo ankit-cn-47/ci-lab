@@ -2,7 +2,7 @@
 sonarqube_domain: "{{ lab_services.sonarqube.domain }}"
 sonarqube_deployment_mode: native
 sonarqube_docker_version: lts-community
-sonarqube_native_version: 25.2.0.49880
+sonarqube_native_version: 26.12.0.136340
 sonarqube_http_addr: 127.0.0.1
 sonarqube_http_port: 9000
 sonarqube_db_name: sonarqube
@@ -21,15 +21,15 @@ owasp_zap_data_dir: /var/lib/owasp-zap
 
 trivy_domain: "{{ lab_services.trivy.domain }}"
 trivy_deployment_mode: native
-trivy_version: 0.58.1
-trivy_docker_version: 0.58.1
+trivy_version: 0.77.0
+trivy_docker_version: 0.77.0
 trivy_report_dir: /var/www/trivy
 trivy_data_dir: /var/lib/trivy
 trivy_scan_targets:
   - docker.io/library/ubuntu:24.04
   - docker.io/library/sonarqube:lts-community
   - ghcr.io/zaproxy/zaproxy:stable
-trivy_elasticsearch_url: http://10.10.10.30:9200
+trivy_elasticsearch_url: "{{ lab_services.elasticsearch.url }}"
 trivy_elasticsearch_index: trivy-reports
 
 nginx_tls_certificate_dir: /etc/ssl/certs

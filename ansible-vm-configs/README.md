@@ -46,6 +46,26 @@ The service URLs and DNS records are derived from `domain`, `services`, and
 the target VM's `ip` in `inventory/lab.yml`. They should not be duplicated in
 `group_vars`.
 
+## Successfully tested service versions
+
+The following versions have been tested in the lab2 deployment:
+
+| Service | Tested version | Deployment |
+|---|---|---|
+| Gitea | `28.1.0` | Native systemd |
+| Woodpecker | `3.19.0` | Native systemd |
+| Harbor | `2.13.0` | Docker Compose |
+| Prometheus | `2.45.3+ds` | Native package |
+| Grafana | `11.4.0` | Native package |
+| Elasticsearch | `8.17.1` | Native package |
+| Kibana | `8.17.1` | Native package |
+| SonarQube | `26.12.0.136340` | Native ZIP |
+| Java for SonarQube | `21.0.13.1` | OpenJDK 21 |
+| OWASP ZAP | `2.16.1` | Native systemd |
+| Trivy | `0.77.0` | Native systemd |
+
+SonarQube 26.12 requires Java 21 or Java 25. The native role uses Java 21.
+
 ## Prerequisites
 
 Run commands from this repository's root.
@@ -245,9 +265,18 @@ cp group_vars/scanner/vault.yml.example group_vars/scanner/vault.yml
 openssl rand -hex 32
 ```
 
-Set `sonarqube_db_password` to the generated value. The optional
-`trivy_elasticsearch_username` and `trivy_elasticsearch_password` values are
-required only when Elasticsearch authentication is enabled.
+Set `sonarqube_db_password` to a value of at least 2 characters. A generated
+64-character value remains recommended.
+
+Set the dedicated Trivy Elasticsearch credentials:
+
+- `trivy_elasticsearch_username`: the basic-auth username, normally `trivy`
+- `trivy_elasticsearch_password`: a password of at least 2 characters
+
+The observability role reads these values from the scanner Vault and configures
+Nginx basic authentication for the external Elasticsearch HTTPS endpoint.
+The internal Kibana-to-Elasticsearch connection remains unauthenticated on
+loopback.
 
 ```bash
 ansible-vault encrypt group_vars/scanner/vault.yml
@@ -558,6 +587,8 @@ Lab2 is intentionally separate from the original lab:
 - DNS/CA VM: `lab2-dns`, `172.30.0.2`
 - CI VM: `lab2-ci`, `172.30.0.10`
 - Harbor VM: `lab2-harbor`, `172.30.0.20`
+- Observability VM: `lab2-observability`, `172.30.0.30`
+- Scanner VM: `lab2-scanner`, `172.30.0.40`
 
 Use `-i inventory/lab2_inventory.py` for every lab2 Ansible command. Do not
 use the default `inventory/lab_inventory.py` when configuring lab2.
@@ -568,6 +599,8 @@ use the default `inventory/lab_inventory.py` when configuring lab2.
 inventory/lab2_inventory.py --host lab2-dns
 inventory/lab2_inventory.py --host lab2-ci
 inventory/lab2_inventory.py --host lab2-harbor
+inventory/lab2_inventory.py --host lab2-observability
+inventory/lab2_inventory.py --host lab2-scanner
 ansible-inventory -i inventory/lab2_inventory.py --graph
 ansible-playbook -i inventory/lab2_inventory.py \
   playbooks/site.yml --list-hosts --limit lab2-ci
@@ -578,6 +611,8 @@ Confirm:
 - `lab2-dns` has IP `172.30.0.2`.
 - `lab2-ci` has IP `172.30.0.10`.
 - `lab2-harbor` has IP `172.30.0.20`.
+- `lab2-observability` has IP `172.30.0.30`.
+- `lab2-scanner` has IP `172.30.0.40`.
 - `lab_vault_file` is `group_vars/all/vault.yml`.
 - `lab_group_vars_files` contains `group_vars/ci.yml` for `lab2-ci`.
 - `lab_services.gitea.url` is
@@ -586,6 +621,20 @@ Confirm:
   `https://woodpecker.lab2.home.arpa/`.
 - `lab_services.harbor.url` is
   `https://harbor.lab2.home.arpa/`.
+- `lab_services.prometheus.url` is
+  `https://prometheus.lab2.home.arpa/`.
+- `lab_services.grafana.url` is
+  `https://grafana.lab2.home.arpa/`.
+- `lab_services.elasticsearch.url` is
+  `https://elasticsearch.lab2.home.arpa/`.
+- `lab_services.kibana.url` is
+  `https://kibana.lab2.home.arpa/`.
+- `lab_services.sonarqube.url` is
+  `https://sonarqube.lab2.home.arpa/`.
+- `lab_services.owasp_zap.url` is
+  `https://zap.lab2.home.arpa/`.
+- `lab_services.trivy.url` is
+  `https://trivy.lab2.home.arpa/`.
 
 ### Set up lab2-harbor
 
@@ -661,6 +710,273 @@ Verify:
 ```bash
 dig @172.30.0.2 harbor.lab2.home.arpa A +short
 curl --fail https://harbor.lab2.home.arpa/api/v2.0/health
+```
+
+### Set up lab2-observability
+
+Provision only the observability VM:
+
+```bash
+cd /home/ankit/Desktop/ci-lab
+sudo -E env HOME="$HOME" \
+  python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab2.yml
+```
+
+Verify the VM and SSH:
+
+```bash
+virsh -c qemu:///system domifaddr lab2-observability
+ssh -i ~/.ssh/id_ed25519 lab@172.30.0.30
+```
+
+Create the observability Vault file:
+
+```bash
+cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
+cp group_vars/observability/vault.yml.example \
+  group_vars/observability/vault.yml
+openssl rand -hex 32
+```
+
+Set `grafana_admin_password` to the generated value, then encrypt:
+
+```bash
+ansible-vault encrypt group_vars/observability/vault.yml
+```
+
+The observability Nginx role also reads the dedicated Trivy credentials from
+`group_vars/scanner/vault.yml`. Create that Vault file before deploying
+observability:
+
+```bash
+cp group_vars/scanner/vault.yml.example \
+  group_vars/scanner/vault.yml
+```
+
+Set `trivy_elasticsearch_username` and
+`trivy_elasticsearch_password`, then encrypt:
+
+```bash
+ansible-vault encrypt group_vars/scanner/vault.yml
+```
+
+Update the lab2 DNS records and distribute the CA root:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags dns,ca,ca_trust \
+  --limit lab2-dns,lab2-observability \
+  --ask-vault-pass
+```
+
+Deploy Prometheus, Grafana, Elasticsearch, Kibana, and HTTPS:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags prometheus,grafana,elasticsearch,kibana,certificates,nginx \
+  --limit lab2-observability \
+  --ask-vault-pass
+```
+
+The services listen on loopback ports:
+
+- Prometheus: `127.0.0.1:9090`
+- Grafana: `127.0.0.1:3000`
+- Elasticsearch: `127.0.0.1:9200`
+- Kibana: `127.0.0.1:5601`
+
+The host Nginx reverse proxy exposes:
+
+- `https://prometheus.lab2.home.arpa/`
+- `https://grafana.lab2.home.arpa/`
+- `https://elasticsearch.lab2.home.arpa/`
+- `https://kibana.lab2.home.arpa/`
+
+Verify Elasticsearch before configuring the scanner:
+
+```bash
+curl --fail \
+  --user trivy:<trivy-elasticsearch-password> \
+  https://elasticsearch.lab2.home.arpa/
+```
+
+The external Elasticsearch endpoint requires basic authentication. The
+credentials come from `group_vars/scanner/vault.yml`; the internal
+Kibana-to-Elasticsearch connection remains on loopback and does not use the
+external basic-auth file.
+
+### Set up lab2-scanner
+
+Provision only the scanner VM:
+
+```bash
+cd /home/ankit/Desktop/ci-lab
+sudo -E env HOME="$HOME" \
+  python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab2.yml
+```
+
+Verify the VM and SSH:
+
+```bash
+virsh -c qemu:///system domifaddr lab2-scanner
+ssh -i ~/.ssh/id_ed25519 lab@172.30.0.40
+```
+
+Create the scanner Vault file:
+
+```bash
+cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
+cp group_vars/scanner/vault.yml.example \
+  group_vars/scanner/vault.yml
+```
+
+Set `sonarqube_db_password` to a value of at least 2 characters. A generated
+64-character value remains recommended. Set
+`trivy_elasticsearch_password` to a dedicated password of at least 2
+characters:
+
+```bash
+openssl rand -hex 32
+```
+
+```bash
+ansible-vault encrypt group_vars/scanner/vault.yml
+```
+
+Update the lab2 DNS records and distribute the CA root:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags dns,ca,ca_trust \
+  --limit lab2-dns,lab2-scanner \
+  --ask-vault-pass
+```
+
+Deploy SonarQube and OWASP ZAP with HTTPS:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags sonarqube,owasp_zap,certificates,nginx \
+  --limit lab2-scanner \
+  --ask-vault-pass
+```
+
+The scanner VM is configured for native SonarQube and OWASP ZAP deployments.
+The Docker role is enabled only if `sonarqube_deployment_mode`,
+`owasp_zap_deployment_mode`, or `trivy_deployment_mode` is changed to
+`docker`.
+
+Trivy should be deployed after `lab2-observability` is healthy. Its
+`trivy_elasticsearch_url` derives from the central
+`lab_services.elasticsearch.url`, so it uses
+`https://elasticsearch.lab2.home.arpa/`.
+
+### Verify SonarQube
+
+SSH to `lab2-scanner`:
+
+```bash
+ssh -i ~/.ssh/id_ed25519 lab@172.30.0.40
+```
+
+Check Java, PostgreSQL, and SonarQube:
+
+```bash
+java -version
+systemctl is-active postgresql
+systemctl is-active sonarqube
+/opt/sonarqube/bin/linux-x86-64/sonar.sh status
+```
+
+Expected:
+
+- Java reports a 21.x version.
+- PostgreSQL and SonarQube report `active`.
+- `sonar.sh status` reports `SonarQube is running`.
+
+Check the SonarQube API:
+
+```bash
+curl --fail http://127.0.0.1:9000/api/system/status
+```
+
+The response should contain:
+
+```json
+{"version":"26.12.0.136340","status":"UP"}
+```
+
+SonarQube can take several minutes to become ready after the first startup.
+
+### Troubleshoot SonarQube
+
+#### SonarQube archive returns 403
+
+The old `25.2.0.49880` archive returns `403 AccessDenied` from the
+SonarSource S3/CloudFront endpoint. The role now uses the official current
+Community Build archive:
+
+```text
+26.12.0.136340
+```
+
+Verify the archive from the scanner:
+
+```bash
+curl -I -L \
+  https://binaries.sonarsource.com/Distribution/sonarqube/sonarqube-26.12.0.136340.zip
+```
+
+The response should be `HTTP/2 200`.
+
+#### UnsupportedClassVersionError
+
+This error means the installed Java is too old:
+
+```text
+class file version 65.0
+Java 17 recognizes only class file versions up to 61.0
+```
+
+SonarQube 26.12 requires Java 21 or Java 25. The native role installs
+`openjdk-21-jre-headless` and sets:
+
+```text
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+```
+
+Verify:
+
+```bash
+java -version
+readlink -f /usr/bin/java
+grep JAVA_HOME /etc/systemd/system/sonarqube.service
+```
+
+#### SonarQube service starts and exits
+
+The `sonar.sh start` command can return success while the Java process exits
+immediately. Check the SonarQube logs:
+
+```bash
+sudo journalctl -u sonarqube.service --no-pager -n 120
+sudo tail -n 120 /var/lib/sonarqube/logs/sonar.log
+sudo tail -n 120 /var/lib/sonarqube/logs/web.log
+```
+
+Also verify PostgreSQL:
+
+```bash
+sudo -u postgres psql -d sonarqube \
+  -c "SELECT current_database(), current_user;"
 ```
 
 ### Verify Harbor configuration
