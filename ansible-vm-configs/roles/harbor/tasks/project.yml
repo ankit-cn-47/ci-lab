@@ -1,10 +1,10 @@
 ---
 - name: Create Harbor project {{ harbor_project.name }}
   ansible.builtin.uri:
-    url: "https://{{ harbor_domain }}/api/v2.0/projects"
+    url: "{{ harbor_api_url }}/api/v2.0/projects"
     method: POST
     user: admin
-    password: "{{ harbor_admin_password }}"
+    password: "{{ harbor_admin_password | string }}"
     force_basic_auth: true
     validate_certs: true
     headers:
@@ -21,10 +21,10 @@
 
 - name: Read Harbor project {{ harbor_project.name }}
   ansible.builtin.uri:
-    url: "https://{{ harbor_domain }}/api/v2.0/projects/{{ harbor_project.name | urlencode }}?is_resource_name=true"
+    url: "{{ harbor_api_url }}/api/v2.0/projects/{{ harbor_project.name | urlencode }}?is_resource_name=true"
     method: GET
     user: admin
-    password: "{{ harbor_admin_password }}"
+    password: "{{ harbor_admin_password | string }}"
     force_basic_auth: true
     validate_certs: true
     return_content: true
@@ -41,10 +41,10 @@
 
 - name: Create Harbor retention policy for {{ harbor_project.name }}
   ansible.builtin.uri:
-    url: "https://{{ harbor_domain }}/api/v2.0/retentions"
+    url: "{{ harbor_api_url }}/api/v2.0/retentions"
     method: POST
     user: admin
-    password: "{{ harbor_admin_password }}"
+    password: "{{ harbor_admin_password | string }}"
     force_basic_auth: true
     validate_certs: true
     headers:
@@ -59,10 +59,10 @@
 
 - name: Update Harbor retention policy for {{ harbor_project.name }}
   ansible.builtin.uri:
-    url: "https://{{ harbor_domain }}/api/v2.0/retentions/{{ harbor_retention_id }}"
+    url: "{{ harbor_api_url }}/api/v2.0/retentions/{{ harbor_retention_id }}"
     method: PUT
     user: admin
-    password: "{{ harbor_admin_password }}"
+    password: "{{ harbor_admin_password | string }}"
     force_basic_auth: true
     validate_certs: true
     headers:

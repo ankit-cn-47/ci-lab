@@ -333,9 +333,13 @@ openssl rand -hex 8
 
 Set three distinct values:
 
-- `harbor_admin_password`: 64 hexadecimal characters
-- `harbor_db_password`: a different 64-character value
+- `harbor_admin_password`: at least 2 characters
+- `harbor_db_password`: at least 2 characters
 - `harbor_secret_key`: exactly 16 characters
+
+The generated 64-character values above remain recommended for stronger
+secrets. The role only enforces the 2-character minimum for the admin and
+database passwords.
 
 ```bash
 ansible-vault encrypt group_vars/harbor/vault.yml
@@ -553,6 +557,7 @@ Lab2 is intentionally separate from the original lab:
 - DNS zone: `lab2.home.arpa`
 - DNS/CA VM: `lab2-dns`, `172.30.0.2`
 - CI VM: `lab2-ci`, `172.30.0.10`
+- Harbor VM: `lab2-harbor`, `172.30.0.20`
 
 Use `-i inventory/lab2_inventory.py` for every lab2 Ansible command. Do not
 use the default `inventory/lab_inventory.py` when configuring lab2.
@@ -562,6 +567,7 @@ use the default `inventory/lab_inventory.py` when configuring lab2.
 ```bash
 inventory/lab2_inventory.py --host lab2-dns
 inventory/lab2_inventory.py --host lab2-ci
+inventory/lab2_inventory.py --host lab2-harbor
 ansible-inventory -i inventory/lab2_inventory.py --graph
 ansible-playbook -i inventory/lab2_inventory.py \
   playbooks/site.yml --list-hosts --limit lab2-ci
@@ -571,12 +577,265 @@ Confirm:
 
 - `lab2-dns` has IP `172.30.0.2`.
 - `lab2-ci` has IP `172.30.0.10`.
+- `lab2-harbor` has IP `172.30.0.20`.
 - `lab_vault_file` is `group_vars/all/vault.yml`.
 - `lab_group_vars_files` contains `group_vars/ci.yml` for `lab2-ci`.
 - `lab_services.gitea.url` is
   `https://gitea.lab2.home.arpa/`.
 - `lab_services.woodpecker.url` is
   `https://woodpecker.lab2.home.arpa/`.
+- `lab_services.harbor.url` is
+  `https://harbor.lab2.home.arpa/`.
+
+### Set up lab2-harbor
+
+Provision only the new Harbor VM:
+
+```bash
+cd /home/ankit/Desktop/ci-lab
+sudo -E env HOME="$HOME" \
+  python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab2.yml
+```
+
+Verify the VM and SSH:
+
+```bash
+virsh -c qemu:///system domifaddr lab2-harbor
+ssh -i ~/.ssh/id_ed25519 lab@172.30.0.20
+```
+
+Create the Harbor Vault file:
+
+```bash
+cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
+cp group_vars/harbor/vault.yml.example \
+  group_vars/harbor/vault.yml
+```
+
+Generate three distinct values:
+
+```bash
+openssl rand -hex 32
+openssl rand -hex 32
+openssl rand -hex 8
+```
+
+Set the three placeholders in `group_vars/harbor/vault.yml`. The Harbor admin
+and database passwords each require at least 2 characters; the generated
+64-character values remain recommended. Then encrypt:
+
+```bash
+ansible-vault encrypt group_vars/harbor/vault.yml
+```
+
+The Harbor installer checksum is already configured for Harbor 2.13.0:
+
+```text
+4be66658984a97190529280f462d5acbdc967583e358af5369f619d60ac9bd76
+```
+
+Update the lab2 DNS records and distribute the CA root:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags dns,ca,ca_trust \
+  --limit lab2-dns,lab2-harbor \
+  --ask-vault-pass
+```
+
+Deploy Harbor and its HTTPS proxy:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags docker,harbor,certificates,nginx \
+  --limit lab2-harbor \
+  --ask-vault-pass
+```
+
+Verify:
+
+```bash
+dig @172.30.0.2 harbor.lab2.home.arpa A +short
+curl --fail https://harbor.lab2.home.arpa/api/v2.0/health
+```
+
+### Verify Harbor configuration
+
+SSH to `lab2-harbor` and verify the systemd and Nginx services:
+
+```bash
+ssh -i ~/.ssh/id_ed25519 lab@172.30.0.20
+
+systemctl is-active harbor
+systemctl is-active nginx
+sudo nginx -t
+```
+
+All service checks should report `active`, and `nginx -t` should report a
+successful configuration.
+
+Check the Harbor proxy and all component health:
+
+```bash
+curl --fail http://127.0.0.1:8080/api/v2.0/health
+```
+
+The response should have `"status":"healthy"` and all components should be
+healthy:
+
+- `core`
+- `database`
+- `jobservice`
+- `portal`
+- `redis`
+- `registry`
+- `registryctl`
+
+Check the Compose stack:
+
+```bash
+sudo docker compose -f /opt/harbor/docker-compose.yml ps -a
+```
+
+The proxy container is named `nginx`, and its host port is published only on
+loopback:
+
+```text
+127.0.0.1:8080 -> 8080
+```
+
+Verify admin authentication and the configured project:
+
+```bash
+curl --fail --user admin:<harbor-admin-password> \
+  http://127.0.0.1:8080/api/v2.0/users/current
+
+curl --fail --user admin:<harbor-admin-password> \
+  http://127.0.0.1:8080/api/v2.0/projects
+```
+
+The projects response should contain the `library` project and its retention
+policy ID.
+
+Verify the HTTPS certificate and host Nginx endpoint:
+
+```bash
+sudo openssl x509 \
+  -in /etc/ssl/certs/harbor.lab2.home.arpa.crt \
+  -noout \
+  -subject \
+  -ext subjectAltName
+
+curl --fail https://harbor.lab2.home.arpa/api/v2.0/health
+curl --fail https://harbor.lab2.home.arpa/v2/
+curl --fail https://harbor.lab2.home.arpa/ \
+  -o /tmp/harbor-ui.html
+grep -o '<title[^>]*>[^<]*' /tmp/harbor-ui.html
+```
+
+The certificate SAN should contain `harbor.lab2.home.arpa`, the registry
+endpoint should return `{}`, and the UI page title should be `Harbor`.
+
+### Harbor troubleshooting
+
+#### Harbor proxy returns 401
+
+The Harbor proxy container can retain stale Nginx configuration after
+`./prepare` changes the bind-mounted configuration. The proxy can then
+return `401 Unauthorized` even when the core container returns `200 OK`.
+
+The Harbor role reloads the proxy after Compose starts:
+
+```bash
+docker compose -f /opt/harbor/docker-compose.yml \
+  exec -T proxy nginx -s reload
+```
+
+If a manual reload is needed:
+
+```bash
+cd /opt/harbor
+sudo docker compose -f docker-compose.yml \
+  exec -T proxy nginx -s reload
+```
+
+Verify the proxy again:
+
+```bash
+curl --fail http://127.0.0.1:8080/api/v2.0/health
+curl --fail --user admin:<harbor-admin-password> \
+  http://127.0.0.1:8080/api/v2.0/users/current
+```
+
+Do not diagnose the proxy by using the core container IP as a replacement.
+The health check and project API calls must pass through the Harbor proxy,
+because that is the path used by browser login and registry traffic.
+
+#### Harbor prepare rejects the secret key
+
+Harbor requires the secret key file to contain exactly 16 bytes. The role
+writes the key without a trailing newline:
+
+```text
+/var/lib/harbor/secret/keys/secretkey
+```
+
+Check its byte length:
+
+```bash
+sudo python3 -c \
+  'from pathlib import Path; p=Path("/var/lib/harbor/secret/keys/secretkey"); print(len(p.read_bytes()), repr(p.read_bytes()))'
+```
+
+The output should contain `16` and no newline.
+
+#### Harbor prepare reports missing job logger fields
+
+Harbor 2.13.0's `prepare` container expects `job_loggers` and
+`webhook_job_http_client_timeout` in the rendered `harbor.yml`. The role
+template includes those fields. If the error returns, rerun the Harbor role
+after confirming `roles/harbor/templates/harbor.yml.j2` contains:
+
+```yaml
+jobservice:
+  max_job_workers: 10
+  max_job_duration_hours: 24
+  job_loggers:
+    - STD_OUTPUT
+    - FILE
+  logger_sweeper_duration: 1
+
+notification:
+  webhook_job_max_retry: 3
+  webhook_job_http_client_timeout: 3
+```
+
+#### Harbor API returns 401
+
+First verify the credential against the proxy:
+
+```bash
+curl --fail --user admin:<harbor-admin-password> \
+  http://127.0.0.1:8080/api/v2.0/users/current
+```
+
+If that fails while core health succeeds:
+
+1. Reload the Harbor proxy.
+2. Recheck the proxy health endpoint.
+3. Confirm the admin password in `group_vars/harbor/vault.yml`.
+4. Check the proxy container logs:
+
+   ```bash
+   sudo docker logs nginx --tail 100
+   ```
+
+Do not use `curl -k` for normal verification. The lab2 CA root should be
+trusted by the host and browser.
 
 ### Verify DNS and CA services
 

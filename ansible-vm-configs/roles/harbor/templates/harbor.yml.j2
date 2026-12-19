@@ -5,10 +5,10 @@ http:
 
 external_url: https://{{ harbor_domain }}
 
-harbor_admin_password: {{ harbor_admin_password | to_json }}
+harbor_admin_password: {{ harbor_admin_password | string | to_json }}
 
 database:
-  password: {{ harbor_db_password | to_json }}
+  password: {{ harbor_db_password | string | to_json }}
   max_idle_conns: 100
   max_open_conns: 900
   conn_max_lifetime: 5m
@@ -25,9 +25,15 @@ trivy:
 
 jobservice:
   max_job_workers: 10
+  max_job_duration_hours: 24
+  job_loggers:
+    - STD_OUTPUT
+    - FILE
+  logger_sweeper_duration: 1
 
 notification:
   webhook_job_max_retry: 3
+  webhook_job_http_client_timeout: 3
 
 log:
   level: info

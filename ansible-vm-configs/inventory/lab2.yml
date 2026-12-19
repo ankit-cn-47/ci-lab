@@ -65,6 +65,24 @@ vms:
         phase: services
         tags: [nginx]
 
+  lab2-harbor:
+    ip: 172.30.0.20
+    dns_name: lab2-harbor
+    groups: [harbor, app_servers]
+    roles:
+      - role: docker
+        phase: services
+        tags: [docker]
+      - role: harbor
+        phase: services
+        tags: [harbor]
+      - role: step_ca_client
+        phase: services
+        tags: [certificates, nginx]
+      - role: harbor_nginx
+        phase: services
+        tags: [nginx]
+
   kvm-host:
     ansible_connection: local
     groups: [hypervisor]
@@ -83,6 +101,12 @@ services:
   woodpecker:
     name: woodpecker
     vm: lab2-ci
+    scheme: https
+    port: 443
+    path: /
+  harbor:
+    name: harbor
+    vm: lab2-harbor
     scheme: https
     port: 443
     path: /

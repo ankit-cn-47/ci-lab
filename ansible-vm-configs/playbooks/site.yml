@@ -20,6 +20,17 @@
       tags:
         - always
 
+    - name: Load host group Vault variables
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../{{ lab_group_vault_file }}"
+      loop: "{{ lab_group_vault_files }}"
+      loop_control:
+        loop_var: lab_group_vault_file
+        label: "{{ lab_group_vault_file }}"
+      no_log: true
+      tags:
+        - always
+
     - name: Run configured role
       ansible.builtin.include_role:
         name: "{{ lab_role.role }}"

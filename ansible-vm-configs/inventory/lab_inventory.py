@@ -201,6 +201,16 @@ def build_inventory(config: dict[str, Any]) -> dict[str, Any]:
             for group_name in vm.get("groups", [])
             if (SCRIPT_DIR.parent / "group_vars" / f"{group_name}.yml").is_file()
         ]
+        hostvar["lab_group_vault_files"] = [
+            f"group_vars/{group_name}/vault.yml"
+            for group_name in vm.get("groups", [])
+            if (
+                SCRIPT_DIR.parent
+                / "group_vars"
+                / group_name
+                / "vault.yml"
+            ).is_file()
+        ]
         hostvars[vm_name] = hostvar
 
         for group_name in vm.get("groups", []):
