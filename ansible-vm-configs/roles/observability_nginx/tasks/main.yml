@@ -1,0 +1,63 @@
+---
+- name: Inspect observability TLS certificate files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ nginx_prometheus_certificate }}"
+    - "{{ nginx_prometheus_certificate_key }}"
+    - "{{ nginx_grafana_certificate }}"
+    - "{{ nginx_grafana_certificate_key }}"
+    - "{{ nginx_elasticsearch_certificate }}"
+    - "{{ nginx_elasticsearch_certificate_key }}"
+    - "{{ nginx_kibana_certificate }}"
+    - "{{ nginx_kibana_certificate_key }}"
+  register: observability_nginx_certificate_stats
+
+- name: Validate observability TLS certificate paths
+  ansible.builtin.assert:
+    that:
+      - observability_nginx_certificate_stats.results | map(attribute='stat.exists') | min
+    fail_msg: >-
+      Set the Prometheus, Grafana, Elasticsearch, and Kibana TLS paths to
+      files present on lab-observability in group_vars/observability.yml.
+
+- name: Install Nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Configure observability Nginx reverse proxies
+  ansible.builtin.template:
+    src: observability.conf.j2
+    dest: /etc/nginx/sites-available/observability.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Validate observability Nginx
+    - Reload observability Nginx
+
+- name: Enable observability Nginx site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/observability.conf
+    dest: /etc/nginx/sites-enabled/observability.conf
+    state: link
+  notify:
+    - Validate observability Nginx
+    - Reload observability Nginx
+
+- name: Disable the default Nginx site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify:
+    - Validate observability Nginx
+    - Reload observability Nginx
+
+- name: Enable and start Nginx
+  ansible.builtin.service:
+    name: nginx
+    enabled: true
+    state: started

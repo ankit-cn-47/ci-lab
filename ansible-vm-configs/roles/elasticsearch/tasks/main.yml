@@ -1,0 +1,41 @@
+---
+- name: Install Elasticsearch repository key
+  ansible.builtin.get_url:
+    url: https://artifacts.elastic.co/GPG-KEY-elasticsearch
+    dest: /usr/share/keyrings/elasticsearch.asc
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configure Elasticsearch package repository
+  ansible.builtin.deb822_repository:
+    name: elasticsearch
+    types: [deb]
+    uris: [https://artifacts.elastic.co/packages/8.x/apt]
+    suites: [stable]
+    components: [main]
+    signed_by: /usr/share/keyrings/elasticsearch.asc
+    enabled: true
+
+- name: Install Elasticsearch
+  ansible.builtin.apt:
+    name: "elasticsearch={{ elasticsearch_version }}"
+    state: present
+    update_cache: true
+
+- name: Configure Elasticsearch
+  ansible.builtin.template:
+    src: elasticsearch.yml.j2
+    dest: /etc/elasticsearch/elasticsearch.yml
+    owner: root
+    group: elasticsearch
+    mode: "0660"
+  notify:
+    - Restart Elasticsearch
+
+- name: Enable and start Elasticsearch
+  ansible.builtin.systemd_service:
+    name: elasticsearch
+    enabled: true
+    state: started
+    daemon_reload: true

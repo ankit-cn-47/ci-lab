@@ -1,0 +1,3 @@
+---
+elasticsearch_cluster_name: lab-elasticsearch
+elasticsearch_node_name: lab-observability

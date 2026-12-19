@@ -1,94 +1,25 @@
 ---
-- name: Configure lab DNS and certificate authority
-  hosts: lab_dns
-  vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/all/vault.yml
-  become: true
-  roles:
-    - role: technitium_dns
-      tags: [dns]
-    - role: step_ca_server
-      tags: [ca]
-
-- name: Trust the lab CA on VMs and the hypervisor
+- name: Configure lab nodes from the central inventory
   hosts: lab_nodes
-  vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/all/vault.yml
   become: true
-  roles:
-    - role: ca_trust
-      tags: [ca, ca_trust]
+  tasks:
+    - name: Load lab Vault variables
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../{{ lab_vault_file }}"
+      no_log: true
+      tags:
+        - always
 
-- name: Route lab DNS lookups from the hypervisor
-  hosts: hypervisor
-  vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/all/vault.yml
-  become: true
-  roles:
-    - role: lab_dns_client
-      tags: [dns, dns_client]
-
-- name: Configure the CI virtual machine
-  hosts: ci
-  vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/all/vault.yml
-    - ../group_vars/ci.yml
-  become: true
-  roles:
-    - role: docker
-      tags: [docker]
-    - role: gitea
-      tags: [gitea]
-    - role: woodpecker
-      tags: [woodpecker]
-    - role: step_ca_client
-      tags: [certificates, nginx]
-    - role: nginx
-      tags: [nginx]
-
-- name: Configure the security scanner virtual machine
-  hosts: scanner
-  vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/all/vault.yml
-    - ../group_vars/scanner.yml
-  become: true
-  roles:
-    - role: docker
-      tags: [docker]
-      when: >-
-        sonarqube_deployment_mode == 'docker'
-        or owasp_zap_deployment_mode == 'docker'
-        or trivy_deployment_mode == 'docker'
-    - role: sonarqube
-      tags: [sonarqube]
-    - role: owasp_zap
-      tags: [owasp_zap]
-    - role: trivy
-      tags: [trivy]
-    - role: step_ca_client
-      tags: [certificates, nginx]
-    - role: scanner_nginx
-      tags: [nginx]
-
-- name: Configure the Harbor container registry
-  hosts: harbor
-  vars_files:
-    - ../group_vars/all.yml
-    - ../group_vars/all/vault.yml
-    - ../group_vars/harbor.yml
-    - ../group_vars/harbor/vault.yml
-  become: true
-  roles:
-    - role: docker
-      tags: [docker]
-    - role: harbor
-      tags: [harbor]
-    - role: step_ca_client
-      tags: [certificates, nginx]
-    - role: harbor_nginx
-      tags: [nginx]
+    - name: Run configured role
+      ansible.builtin.include_role:
+        name: "{{ lab_role.role }}"
+        apply:
+          tags: "{{ lab_role.tags }}"
+      loop: "{{ lab_vm_roles }}"
+      loop_control:
+        loop_var: lab_role
+        label: "{{ lab_role.role }}"
+      when:
+        - lab_role.enabled | default(true)
+      tags:
+        - always

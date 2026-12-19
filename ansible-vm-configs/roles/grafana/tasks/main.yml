@@ -1,0 +1,57 @@
+---
+- name: Load Grafana secrets from Ansible Vault
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../group_vars/observability/vault.yml"
+  no_log: true
+
+- name: Require a Grafana admin password
+  ansible.builtin.assert:
+    that:
+      - grafana_admin_password is defined
+      - grafana_admin_password | length >= 32
+      - "'replace-with-' not in grafana_admin_password"
+    fail_msg: >-
+      Set grafana_admin_password in the encrypted
+      group_vars/observability/vault.yml file.
+
+- name: Install Grafana repository key
+  ansible.builtin.get_url:
+    url: https://apt.grafana.com/gpg.key
+    dest: /usr/share/keyrings/grafana.asc
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configure Grafana package repository
+  ansible.builtin.deb822_repository:
+    name: grafana
+    types: [deb]
+    uris: [https://apt.grafana.com]
+    suites: [stable]
+    components: [main]
+    signed_by: /usr/share/keyrings/grafana.asc
+    enabled: true
+
+- name: Install Grafana
+  ansible.builtin.apt:
+    name: "grafana={{ grafana_version }}"
+    state: present
+    update_cache: true
+
+- name: Configure Grafana
+  ansible.builtin.template:
+    src: grafana.ini.j2
+    dest: /etc/grafana/grafana.ini
+    owner: root
+    group: grafana
+    mode: "0640"
+  no_log: true
+  notify:
+    - Restart Grafana
+
+- name: Enable and start Grafana
+  ansible.builtin.systemd_service:
+    name: grafana-server
+    enabled: true
+    state: started
+    daemon_reload: true

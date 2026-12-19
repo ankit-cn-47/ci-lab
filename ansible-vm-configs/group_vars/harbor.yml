@@ -1,6 +1,6 @@
 ---
 harbor_version: 2.13.0
-harbor_domain: "harbor.{{ lab_domain }}"
+harbor_domain: "{{ lab_services.harbor.domain }}"
 harbor_http_addr: 127.0.0.1
 harbor_http_port: 8080
 harbor_data_dir: /var/lib/harbor

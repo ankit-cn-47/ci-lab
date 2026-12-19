@@ -1,2 +1,2 @@
-group_vars/*/vault.yml
+group_vars/*/vault*.yml
 ansible-venv/*

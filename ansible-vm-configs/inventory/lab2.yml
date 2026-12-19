@@ -1,0 +1,80 @@
+---
+version: 1
+
+domain: lab2.home.arpa
+vault_file: group_vars/all/vault.yml
+
+dns:
+  ip: 172.30.0.2
+  host: lab2-dns
+  ca_name: ca
+
+ca:
+  port: 9000
+  root_cert_path: /usr/local/share/ca-certificates/lab2-root-ca.crt
+  tls_certificate_validity: 2160h
+  tls_certificate_reissue_before: 720h
+  tls_certificate_reissue_before_seconds: 2592000
+
+role_phases:
+  - bootstrap
+  - trust
+  - client
+  - services
+
+common_roles:
+  - role: ca_trust
+    phase: trust
+    tags: [ca, ca_trust]
+
+vm_defaults:
+  ansible_user: lab
+  ansible_ssh_private_key_file: ~/.ssh/id_ed25519
+
+vms:
+  lab2-dns:
+    ip: 172.30.0.2
+    dns_name: lab2-dns
+    groups: [lab_dns]
+    roles:
+      - role: technitium_dns
+        phase: bootstrap
+        tags: [dns]
+      - role: step_ca_server
+        phase: bootstrap
+        tags: [ca]
+
+  lab2-ci:
+    ip: 172.30.0.10
+    dns_name: lab2-ci
+    groups: [ci]
+    roles:
+      - role: docker
+        phase: services
+        tags: [docker]
+      - role: gitea
+        phase: services
+        tags: [gitea]
+      - role: woodpecker
+        phase: services
+        tags: [woodpecker]
+      - role: step_ca_client
+        phase: services
+        tags: [certificates, nginx]
+      - role: nginx
+        phase: services
+        tags: [nginx]
+
+services:
+  gitea:
+    name: gitea
+    vm: lab2-ci
+    scheme: https
+    port: 443
+    path: /
+  woodpecker:
+    name: woodpecker
+    vm: lab2-ci
+    scheme: https
+    port: 443
+    path: /

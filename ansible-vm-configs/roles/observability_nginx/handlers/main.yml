@@ -1,0 +1,9 @@
+---
+- name: Validate observability Nginx
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Reload observability Nginx
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded

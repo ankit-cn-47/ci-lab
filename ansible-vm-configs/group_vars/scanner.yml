@@ -1,5 +1,5 @@
 ---
-sonarqube_domain: "sonarqube.{{ lab_domain }}"
+sonarqube_domain: "{{ lab_services.sonarqube.domain }}"
 sonarqube_deployment_mode: native
 sonarqube_docker_version: lts-community
 sonarqube_native_version: 25.2.0.49880
@@ -11,7 +11,7 @@ sonarqube_data_dir: /var/lib/sonarqube
 sonarqube_scanner_version: 6.2.1.4610
 sonarqube_scanner_server_url: "https://{{ sonarqube_domain }}"
 
-owasp_zap_domain: "zap.{{ lab_domain }}"
+owasp_zap_domain: "{{ lab_services.owasp_zap.domain }}"
 owasp_zap_deployment_mode: native
 owasp_zap_docker_version: stable
 owasp_zap_native_version: 2.16.1
@@ -19,7 +19,7 @@ owasp_zap_http_addr: 127.0.0.1
 owasp_zap_http_port: 8080
 owasp_zap_data_dir: /var/lib/owasp-zap
 
-trivy_domain: "trivy.{{ lab_domain }}"
+trivy_domain: "{{ lab_services.trivy.domain }}"
 trivy_deployment_mode: native
 trivy_version: 0.58.1
 trivy_docker_version: 0.58.1

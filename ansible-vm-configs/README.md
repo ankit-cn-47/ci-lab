@@ -1,113 +1,168 @@
 # Ansible VM configuration
 
-This repository configures guests provisioned by the separate `kvm-lab`
-project. It configures Technitium DNS and Smallstep CA on `lab-dns`
-(`10.10.10.2`), distributes the lab CA trust to the VMs and KVM host, and
-configures Docker, native Gitea and Woodpecker services, and Nginx on the CI
-VM (`lab-ci`, `10.10.10.10`). It also configures SonarQube, OWASP ZAP, Trivy,
-and HTTPS reverse proxies on the scanner VM (`lab-scanner`,
-`10.10.10.40`).
+This project configures the guests and KVM host created by the separate
+`kvm-lab` project. It uses one central YAML file as the lab topology and
+configuration source:
 
-The roles are deliberately composable:
+- `inventory/lab.yml` defines VMs, IPs, groups, roles, role phases, services,
+  DNS names, HTTPS URLs, and CA settings.
+- `inventory/lab_inventory.py` converts that file into Ansible inventory JSON.
+- `playbooks/site.yml` is a generic dispatcher that runs the roles configured
+  for each selected host.
+- `roles/<name>/` contains reusable service implementations.
+- `group_vars/<group>.yml` contains version and behavior settings for a group.
+- `group_vars/<group>/vault.yml` contains encrypted secrets.
 
-- `technitium_dns`: install Technitium directly on the DNS VM as a native
-  `systemd` service and create the lab zone and VM/service A records.
-- `step_ca_server`: run Smallstep CA on the DNS VM and issue the lab root.
-- `ca_trust`: install the public lab CA root in the system trust store on all
-  inventoried guests and the KVM host.
-- `lab_dns_client`: configure split-DNS routing for `lab.home.arpa` on the
-  KVM host. Guests continue to use libvirt's DNS proxy, which forwards that
-  zone to Technitium.
-- `gitea`: install Gitea as a native `systemd` service with persistent data.
-- `docker`: install and enable Docker Engine on the CI and Harbor VMs and
-  when a scanner component requests Docker.
-- `woodpecker`: install the server and agent as native `systemd` services;
-  only pipeline steps run as Docker containers. The agent's Docker-group
-  membership grants it root-equivalent access to the VM.
-- `step_ca_client`: issue and automatically renew TLS certificates for the
-  Gitea and Woodpecker Nginx virtual hosts.
-- `nginx`: terminate HTTPS using the lab CA certificates and proxy the two
-  DNS names to the loopback-only application listeners.
-- `sonarqube`: run SonarQube and PostgreSQL as native services by default,
-  with an optional Docker deployment, and install the SonarScanner CLI.
-- `owasp_zap`: run OWASP ZAP as a native systemd service by default, with an
-  optional Docker deployment for interactive DAST scans.
-- `trivy`: install Trivy, generate static HTML reports, and ship JSON reports
-  to Elasticsearch.
-- `scanner_nginx`: terminate HTTPS and expose SonarQube, ZAP, and Trivy
-  reports on separate service URLs.
-- `harbor`: install the official Harbor container registry and its Docker
-  Compose stack.
-- `harbor_nginx`: terminate HTTPS and proxy the Harbor UI and registry API.
+The current topology is:
 
-Application containers are not installed by `kvm-lab` cloud-init. The
-provisioner creates the guests and their base login/QEMU guest agent; this
-repository owns in-guest services.
+| Host | IP | Configured roles |
+|---|---:|---|
+| `lab-dns` | `10.10.10.2` | Technitium DNS, Smallstep CA |
+| `lab-ci` | `10.10.10.10` | Docker, Gitea, Woodpecker, Nginx |
+| `lab-harbor` | `10.10.10.20` | Docker, Harbor, Nginx |
+| `lab-observability` | `10.10.10.30` | Prometheus, Grafana, Elasticsearch, Kibana, Nginx |
+| `lab-scanner` | `10.10.10.40` | SonarQube, OWASP ZAP, Trivy, Nginx |
+| `kvm-host` | local | Lab DNS client |
+
+Every VM receives the common `ca_trust` role. The KVM host also receives
+`ca_trust`.
+
+The generated service URLs are:
+
+| Service | URL |
+|---|---|
+| Gitea | `https://gitea.lab.home.arpa/` |
+| Woodpecker | `https://woodpecker.lab.home.arpa/` |
+| Harbor | `https://harbor.lab.home.arpa/` |
+| SonarQube | `https://sonarqube.lab.home.arpa/` |
+| OWASP ZAP | `https://zap.lab.home.arpa/` |
+| Trivy reports | `https://trivy.lab.home.arpa/` |
+| Prometheus | `https://prometheus.lab.home.arpa/` |
+| Grafana | `https://grafana.lab.home.arpa/` |
+| Elasticsearch collection endpoint | `https://elasticsearch.lab.home.arpa/` |
+| Kibana | `https://kibana.lab.home.arpa/` |
+
+The service URLs and DNS records are derived from `domain`, `services`, and
+the target VM's `ip` in `inventory/lab.yml`. They should not be duplicated in
+`group_vars`.
 
 ## Prerequisites
 
-On the Ansible controller, create the Python environment and install the
-versions pinned in `requirements.txt`:
+Run commands from this repository's root.
+
+1. Create the Python environment and install the pinned dependencies:
+
+   ```bash
+   python3 -m venv ansible-venv
+   ansible-venv/bin/python -m pip install -r requirements.txt
+   source ansible-venv/bin/activate
+   ```
+
+2. Confirm SSH access to every VM:
+
+   ```bash
+   ansible all --list-hosts
+   ansible lab_vms -m ansible.builtin.ping
+   ```
+
+   `vm_defaults` in `inventory/lab.yml` currently selects the `lab` account
+   and `~/.ssh/id_ed25519`. Change those defaults if the lab uses another
+   account or key.
+
+3. Confirm the controller can use `sudo` on the targets. The playbook uses
+   `become: true`. The KVM host also requires a local sudo password unless
+   passwordless sudo is configured.
+
+4. Confirm the project directory is not world-writable:
+
+   ```bash
+   stat -c '%A %a %n' . ansible.cfg inventory inventory/lab.yml \
+     inventory/lab_inventory.py
+   ```
+
+   Ansible ignores `ansible.cfg` from a world-writable project. If the
+   filesystem cannot fix the permissions, create a private config and point
+   it at the absolute project paths:
+
+   ```bash
+   mkdir -p ~/.config/ansible
+   cat > ~/.config/ansible/ansible-vm-configs.cfg <<EOF
+   [defaults]
+   inventory = $(pwd)/inventory/lab_inventory.py
+   roles_path = $(pwd)/roles
+   interpreter_python = auto_silent
+   retry_files_enabled = False
+
+   [ssh_connection]
+   pipelining = True
+   EOF
+   chmod 600 ~/.config/ansible/ansible-vm-configs.cfg
+   export ANSIBLE_CONFIG="$HOME/.config/ansible/ansible-vm-configs.cfg"
+   ```
+
+## Bootstrap the lab
+
+The bootstrap has dependencies, so perform these steps in order.
+
+### Step 1: Create the shared Vault file
+
+The DNS and CA roles require three distinct secrets from
+`group_vars/all/vault.yml.example`.
 
 ```bash
-python3 -m venv ansible-venv
-ansible-venv/bin/python -m pip install -r requirements.txt
-ansible-venv/bin/ansible all -m ansible.builtin.ping
+cp group_vars/all/vault.yml.example group_vars/all/vault.yml
+openssl rand -hex 32
+openssl rand -hex 32
+openssl rand -hex 32
 ```
 
-Run Ansible from this repository's root. The project directory must not be
-world-writable or Ansible ignores its `ansible.cfg`. Confirm the effective
-permissions with:
+Put one different generated value in each placeholder:
+
+- `technitium_admin_password`
+- `step_ca_key_password`
+- `step_ca_provisioner_password`
+
+Then encrypt the file:
 
 ```bash
-stat -c '%A %a %n' . ansible.cfg inventory inventory/hosts.yml
+ansible-vault encrypt group_vars/all/vault.yml
 ```
 
-If `chmod` does not change the project directory's permissions, the workspace
-may be on a mount that does not preserve Unix permissions. Do not run privileged
-playbooks from a world-writable project directory. Either move/copy the project
-to a filesystem with normal Unix permissions, or store a private Ansible config
-outside the workspace and point it at this project's inventory and roles:
+Keep the Smallstep passwords unchanged after the CA is initialized. The
+provisioner password is also used by service certificate clients.
+
+### Step 2: Validate the generated inventory
 
 ```bash
-mkdir -p ~/.config/ansible
-cat > ~/.config/ansible/ansible-vm-configs.cfg <<'EOF'
-[defaults]
-inventory = /home/ankit/data/workspace/ansible-vm-configs/inventory/hosts.yml
-roles_path = /home/ankit/data/workspace/ansible-vm-configs/roles
-interpreter_python = auto_silent
-retry_files_enabled = False
-
-[ssh_connection]
-pipelining = True
-EOF
-chmod 600 ~/.config/ansible/ansible-vm-configs.cfg
-export ANSIBLE_CONFIG="$HOME/.config/ansible/ansible-vm-configs.cfg"
-ansible all --list-hosts
+inventory/lab_inventory.py --list
+inventory/lab_inventory.py --host lab-ci
+ansible-inventory --graph
+ansible-playbook playbooks/site.yml --list-hosts
+ansible-playbook playbooks/site.yml --syntax-check
 ```
 
-Also check the filesystem and parent directory permissions if the project
-directory remains world-writable:
+The inventory graph should contain `lab_vms`, `lab_nodes`, `hypervisor`, and
+the configured groups such as `ci`, `harbor`, `scanner`, and `lab_dns`.
 
-```bash
-stat -c '%A %a %n' . ..
-findmnt -T . -o TARGET,FSTYPE,OPTIONS
-```
+### Step 3: Bootstrap DNS, CA, and VM trust
 
-The current inventory uses the `lab` account and `~/.ssh/id_ed25519` to reach
-`lab-ci`. Adjust `inventory/hosts.yml` if your SSH configuration differs.
-The playbook uses `become: true`; the SSH account must have sudo access.
+This run installs Technitium and Smallstep on `lab-dns`, creates the lab DNS
+zone and records, and distributes the CA root to all VMs:
 
-## Sequence that worked
-Bootstrap DNS and the CA on the VMs first, with CA trust on those VMs:
 ```bash
 ansible-playbook playbooks/site.yml \
   --tags dns,ca,ca_trust \
   --limit lab-dns,lab-ci,lab-harbor,lab-observability,lab-scanner \
   --ask-vault-pass
-  ```
+```
 
-Then configure the KVM host. Include lab-dns so this run can retrieve the CA root certificate; --ask-become-pass supplies the KVM host’s sudo password:
+The `lab-dns` host runs `technitium_dns` and `step_ca_server`. The selected
+VMs run the common `ca_trust` role.
+
+### Step 4: Configure KVM host DNS and trust
+
+The KVM host needs the CA root fact from `lab-dns`, so include `lab-dns` in
+the limit:
 
 ```bash
 ansible-playbook playbooks/site.yml \
@@ -115,371 +170,59 @@ ansible-playbook playbooks/site.yml \
   --limit lab-dns,kvm-host \
   --ask-vault-pass \
   --ask-become-pass
-  ```
+```
 
-Then try CI deployment:
-``` bash
+This distributes the CA root to `kvm-host` and configures split DNS for
+`lab.home.arpa`. The `lab-dns` role is also available to this run because
+`lab-dns` is included.
+
+### Step 5: Deploy Gitea
+
+The initial Gitea deployment does not require the CI Vault file:
+
+```bash
 ansible-playbook playbooks/site.yml \
   --tags docker,gitea,nginx \
   --limit lab-ci \
   --ask-vault-pass
 ```
 
-Then configure the scanner VM:
+The `nginx` tag also runs `step_ca_client`, which requests the Gitea
+certificate. Gitea listens only on loopback behind Nginx.
 
-```bash
-cp group_vars/scanner/vault.yml.example group_vars/scanner/vault.yml
-# Generate a new value, then replace the sonarqube_db_password placeholder.
-openssl rand -hex 32
-nano group_vars/scanner/vault.yml
-ansible-vault encrypt group_vars/scanner/vault.yml
-ansible-playbook playbooks/site.yml \
-  --tags sonarqube,owasp_zap,trivy,certificates,nginx \
-  --limit lab-scanner \
-  --ask-vault-pass
-```
+Complete Gitea's initial browser setup and create the Woodpecker OAuth
+application:
 
-The scanner vault file is [group_vars/scanner/vault.yml.example](group_vars/scanner/vault.yml.example). Copy it to
-`group_vars/scanner/vault.yml`, replace every placeholder, and encrypt the
-result. The local plaintext Vault file is excluded from Git.
+1. Open `https://gitea.lab.home.arpa/user/settings/applications`.
+2. Create an application named `Woodpecker`.
+3. Set the redirect URI to
+   `https://woodpecker.lab.home.arpa/authorize`.
+4. Copy the client ID and client secret.
 
-If the Vault file already exists and is encrypted, edit it with
-`ansible-vault edit group_vars/scanner/vault.yml` rather than opening it with
-an ordinary editor.
+### Step 6: Create the CI Vault file
 
-The password used to unlock the encrypted Vault file is separate from the
-values inside it. Choose a Vault password when running `ansible-vault
-encrypt`; Ansible prompts for that password again with `--ask-vault-pass`.
-Do not put the Vault password in the Vault file.
-
-| Vault variable | Required? | How to obtain it |
-|---|---|---|
-| `sonarqube_db_password` | Yes | Run `openssl rand -hex 32`; use the complete 64-character output. |
-| `trivy_elasticsearch_username` | Only if Elasticsearch authentication is enabled | Use the Elasticsearch account created for Trivy. |
-| `trivy_elasticsearch_password` | Only if Elasticsearch authentication is enabled | Use the password for that Elasticsearch account. Generate a new password with `openssl rand -hex 32` only when creating a dedicated account. |
-
-Do not generate or change `sonarqube_db_password` after the database has been
-initialized. The password is stored in PostgreSQL and in the SonarQube
-configuration; changing only one side breaks authentication. For an existing
-database, update PostgreSQL and SonarQube together.
-
-If Elasticsearch security is enabled, create a dedicated Trivy account and
-role. Replace `ELASTIC_ADMIN_PASSWORD` and `TRIVY_PASSWORD` in the commands
-below; `TRIVY_PASSWORD` should be the value placed in the Vault file:
-
-```bash
-export ELASTIC_ADMIN_PASSWORD='...'
-export TRIVY_PASSWORD='...'
-
-curl --fail --user "elastic:${ELASTIC_ADMIN_PASSWORD}" \
-  --header 'Content-Type: application/json' \
-  --request PUT \
-  "http://10.10.10.30:9200/_security/role/trivy_writer" \
-  --data '{
-    "indices": [{
-      "names": ["trivy-reports"],
-      "privileges": ["create_index", "create_doc", "write"]
-    }]
-  }'
-
-curl --fail --user "elastic:${ELASTIC_ADMIN_PASSWORD}" \
-  --header 'Content-Type: application/json' \
-  --request PUT \
-  "http://10.10.10.30:9200/_security/user/trivy" \
-  --data-binary @- <<EOF
-{
-  "password": "${TRIVY_PASSWORD}",
-  "roles": ["trivy_writer"],
-  "full_name": "Trivy report writer"
-}
-EOF
-```
-
-If Elasticsearch security is disabled, leave both optional credential variables
-unset. The role sends the JSON reports without an `Authorization` header.
-
-SonarQube also needs a project token for scans. After the SonarQube UI has
-started, create a project and generate a user token in
-**My Account → Security**. Store that token in a secure secret manager or pass
-it only to the scan command:
-
-```bash
-sonar-scanner \
-  -Dsonar.host.url=https://sonarqube.lab.home.arpa \
-  -Dsonar.projectKey=<project-key> \
-  -Dsonar.token=<generated-sonarqube-token>
-```
-
-The token is not needed by the Ansible deployment role; it is needed only when
-running a scan. Do not add it to `group_vars/scanner.yml`.
-
-Scanner deployment defaults to native services. The values in
-[group_vars/scanner.yml](group_vars/scanner.yml) control the deployment:
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `sonarqube_deployment_mode` | `native` | `native` uses PostgreSQL and SonarQube systemd services; `docker` uses containers. |
-| `sonarqube_native_version` | `25.2.0.49880` | SonarQube archive version for native deployment. |
-| `sonarqube_docker_version` | `lts-community` | SonarQube image tag for Docker deployment. |
-| `owasp_zap_deployment_mode` | `native` | `native` uses a systemd daemon; `docker` uses the ZAP container. |
-| `owasp_zap_native_version` | `2.16.1` | OWASP ZAP archive version for native deployment. |
-| `owasp_zap_docker_version` | `stable` | OWASP ZAP image tag for Docker deployment. |
-| `trivy_deployment_mode` | `native` | `native` installs the Trivy binary; `docker` uses the Trivy container. |
-| `trivy_version` | `0.58.1` | Native Trivy binary version. |
-| `trivy_docker_version` | `0.58.1` | Trivy container image tag. |
-| `trivy_scan_targets` | Three container images | Container images scanned by the daily Trivy timer. |
-| `trivy_elasticsearch_url` | `http://10.10.10.30:9200` | Elasticsearch endpoint receiving JSON findings. |
-| `trivy_elasticsearch_index` | `trivy-reports` | Elasticsearch index receiving findings. |
-
-Set a component to `docker` in `group_vars/scanner.yml` only when you want that
-component to use containers. Docker is installed only if at least one selected
-component requests it. When using Docker, include the `docker` tag:
-
-```bash
-ansible-playbook playbooks/site.yml \
-  --tags docker,sonarqube,owasp_zap,trivy,certificates,nginx \
-  --limit lab-scanner \
-  --ask-vault-pass
-```
-
-The scanner roles require the lab CA and DNS bootstrap to have completed
-before the `certificates` and `nginx` tags run. The `trivy` role also requires
-the Elasticsearch endpoint at `trivy_elasticsearch_url` to be reachable.
-
-## Configure Harbor
-
-The Harbor VM is `lab-harbor` (`10.10.10.20`). Its UI and Docker registry
-endpoint are exposed at:
-
-```text
-https://harbor.lab.home.arpa/
-```
-
-Create the Harbor Vault file:
-
-```bash
-cp group_vars/harbor/vault.yml.example group_vars/harbor/vault.yml
-openssl rand -hex 32
-# Run the command above again for the database password.
-openssl rand -hex 8
-nano group_vars/harbor/vault.yml
-ansible-vault encrypt group_vars/harbor/vault.yml
-```
-
-Use separate generated values for:
-
-| Vault variable | Required value |
-|---|---|
-| `harbor_admin_password` | 64 hexadecimal characters from `openssl rand -hex 32`. |
-| `harbor_db_password` | A different 64-character value from `openssl rand -hex 32`. |
-| `harbor_secret_key` | Exactly 16 characters from `openssl rand -hex 8`. |
-
-The Harbor role creates projects and retention policies through the Harbor API.
-The default project configuration is:
-
-```yaml
-harbor_projects:
-  - name: library
-    public: false
-    retention:
-      enabled: true
-      schedule: "0 0 0 * * *"
-      template: latestPushedK
-      params:
-        latestPushedK: 10
-      tag_pattern: "**"
-```
-
-This default rule retains the 10 most recently pushed tags in every repository
-of the `library` project and runs daily at midnight. It applies to tags matching
-`**`. Harbor does not automatically create a retention policy for a project;
-the role creates or updates one when `retention.enabled` is `true`.
-
-To add another project or change the rule, edit `harbor_projects` in
-`group_vars/harbor.yml`. For example:
-
-```yaml
-harbor_projects:
-  - name: library
-    public: false
-    retention:
-      enabled: true
-      schedule: "0 0 0 * * *"
-      template: latestPushedK
-      params:
-        latestPushedK: 20
-      tag_pattern: "release-*"
-  - name: platform
-    public: false
-    retention:
-      enabled: false
-```
-
-Supported retention variables:
-
-| Variable | Meaning |
-|---|---|
-| `name` | Harbor project name. |
-| `public` | Whether the project is public. Default: `false`. |
-| `retention.enabled` | Create/update a retention policy. Set `false` to leave the project without policy management. |
-| `retention.schedule` | Cron expression used by Harbor. The default runs daily at midnight. |
-| `retention.template` | Harbor rule template, such as `latestPushedK`. |
-| `retention.params` | Template parameters. For `latestPushedK`, set `latestPushedK` to the number of tags retained. |
-| `retention.tag_pattern` | Tag selector pattern. `**` matches all tags. |
-
-The role is idempotent: it accepts an existing project, reads its current
-retention policy ID, creates a policy only when none exists, and updates the
-existing policy when variables change. Setting `retention.enabled: false`
-does not delete an existing policy; delete it from the Harbor UI or API if
-that is intended.
-
-The Harbor archive checksum is not secret. Download the official installer
-archive and calculate its SHA-256 checksum, then replace
-`harbor_archive_sha256` in `group_vars/harbor.yml`:
-
-```bash
-curl -fsSL \
-  https://github.com/goharbor/harbor/releases/download/v2.13.0/harbor-offline-installer-v2.13.0.tgz \
-  -o /tmp/harbor-offline-installer-v2.13.0.tgz
-sha256sum /tmp/harbor-offline-installer-v2.13.0.tgz
-```
-
-The role validates the checksum before extracting the installer. Keep the
-admin and database passwords unchanged after initialization. Harbor's secret
-key must remain unchanged because it protects encrypted registry data.
-
-Deploy Harbor and issue its HTTPS certificate:
-
-```bash
-ansible-playbook playbooks/site.yml \
-  --tags docker,harbor,certificates,nginx \
-  --limit lab-harbor \
-  --ask-vault-pass
-```
-
-The Harbor role installs Docker Compose, runs the official Harbor installer,
-binds Harbor's internal HTTP listener to loopback, and uses Nginx for HTTPS.
-It also creates the configured projects and applies their retention policies
-through Harbor's API.
-The Docker registry endpoint is:
-
-```bash
-docker login harbor.lab.home.arpa
-docker push harbor.lab.home.arpa/library/<image>:<tag>
-```
-
-## Configure Gitea and Woodpecker
-
-The configured private zone is `lab.home.arpa`, matching `dns_domain` in
-`kvm-lab/examples/lab.yaml`. It is defined once in `group_vars/all.yml`; keep
-the KVM network's `dns_domain` in sync if you change it. The service names,
-URLs, DNS records, and CA endpoint derive from that zone:
-
-| Service | URL |
-|---|---|
-| Gitea | `https://gitea.<lab_domain>/` |
-| Woodpecker | `https://woodpecker.<lab_domain>/` |
-| SonarQube | `https://sonarqube.<lab_domain>/` |
-| OWASP ZAP | `https://zap.<lab_domain>/` |
-| Trivy reports | `https://trivy.<lab_domain>/` |
-| Harbor | `https://harbor.<lab_domain>/` |
-
-The playbook creates records for the lab VMs, Gitea, Woodpecker, Harbor,
-SonarQube, ZAP, Trivy, and CA in Technitium. The KVM host gets split DNS routing for the
-lab zone; libvirt
-continues forwarding guest queries for that zone to `10.10.10.2`. TLS
-certificates are issued from Smallstep and renewed automatically by
-systemd-managed renewal processes. Gitea and Woodpecker certificates are
-issued for 90 days; the CA enforces the same maximum, and Ansible reissues
-certificates with less than 30 days remaining.
-
-Technitium and Smallstep run directly on `lab-dns`; no Docker is installed
-there. DNS listens on TCP/UDP port `53`, Technitium's web console is on port
-`5380`, and the CA API is on HTTPS port `9000`. Nginx handles HTTP(S) web
-traffic, not DNS packets, so DNS is served directly by Technitium. Keep the
-web console and CA API reachable only inside the trusted lab network.
-
-### Secrets and first deployment
-
-Create the shared vault file for the DNS admin and CA signing credentials.
-Copy the example and generate a random value for each of its three secrets.
-Run `openssl rand -hex 32` separately for each secret; it prints 32 random
-bytes as 64 hexadecimal characters:
-
-```bash
-cp group_vars/all/vault.yml.example group_vars/all/vault.yml
-openssl rand -hex 32
-# Run the command above two more times; use a different output for each secret.
-nano group_vars/all/vault.yml
-ansible-vault encrypt group_vars/all/vault.yml
-```
-
-Replace each `replace-with-...` value in the file with a different generated
-value before encrypting. In particular, `step_ca_provisioner_password` is
-used by the CA when it is initialized and later by clients to request
-certificates. Keep it unchanged after initialization; if the CA is already
-initialized, use the same provisioner password it was initialized with rather
-than generating a replacement. Keep `step_ca_key_password` unchanged as well,
-since it protects the CA's private key. To update an already-encrypted vault
-file, use `ansible-vault edit group_vars/all/vault.yml` instead of `nano`.
-
-Deploy the DNS server and CA, distribute the root certificate to all
-inventoried machines, and configure the KVM host's lab DNS routing:
-
-```bash
-ansible-playbook playbooks/site.yml \
-  --tags dns,ca,ca_trust,dns_client \
-  --ask-vault-pass
-```
-
-Ansible manages the KVM host locally, so run this playbook from that host.
-The Technitium installer configures the dedicated DNS VM to use its local DNS
-service. The CA root key is encrypted on the DNS VM with its vault-managed
-password, and the online CA issues service certificates. Keep backups of the
-CA state and passwords; for stronger isolation, keep a root CA offline and
-use Smallstep as an intermediate CA.
-
-Then install Gitea, issue its Nginx certificate, and configure the HTTPS
-reverse proxies:
-
-```bash
-ansible-playbook playbooks/site.yml \
-  --tags docker,gitea,nginx \
-  --ask-vault-pass
-```
-
-Complete Gitea's initial setup in the browser. Gitea registration is disabled,
-so create accounts for the intended users. Sign in to Gitea with the account
-that should own Woodpecker's OAuth application, open the avatar menu in the
-upper-right, and choose **Settings** → **Applications**. You can also open
-`https://gitea.<lab_domain>/user/settings/applications` directly. Create an
-OAuth2 application named `Woodpecker` with this redirect URI:
-
-```text
-https://woodpecker.<lab_domain>/authorize
-```
-
-Save the application and copy its client ID and client secret into
-`woodpecker_gitea_client_id` and `woodpecker_gitea_client_secret`. Keep the
-client secret private; Gitea may show it only once. Generate two separate
-random secrets for the Woodpecker agent and gRPC connection:
-
-```bash
-openssl rand -hex 32
-openssl rand -hex 32
-```
-
-Copy `group_vars/ci/vault.yml.example` to `group_vars/ci/vault.yml`, replace
-the four placeholders with the OAuth values and distinct random secrets, then
-encrypt it:
+Copy the example and replace all four placeholders:
 
 ```bash
 cp group_vars/ci/vault.yml.example group_vars/ci/vault.yml
+openssl rand -hex 32
+openssl rand -hex 32
+```
+
+Set:
+
+- `woodpecker_gitea_client_id`: Gitea OAuth client ID
+- `woodpecker_gitea_client_secret`: Gitea OAuth client secret
+- `woodpecker_agent_secret`: one generated random value
+- `woodpecker_grpc_secret`: a different generated random value
+
+Encrypt the file:
+
+```bash
 ansible-vault encrypt group_vars/ci/vault.yml
 ```
 
-Finally deploy Woodpecker and its certificate/reverse-proxy configuration to
-the CI VM:
+### Step 7: Deploy Woodpecker
 
 ```bash
 ansible-playbook playbooks/site.yml \
@@ -488,27 +231,312 @@ ansible-playbook playbooks/site.yml \
   --ask-vault-pass
 ```
 
-The local Vault file is excluded by `.gitignore`; never commit unencrypted
-credentials. Gitea and Woodpecker listen on loopback-only HTTP ports behind
-Nginx. Gitea SSH listens directly on port `2222`. Permit TCP `80`, `443`, and
-`2222` as needed. Permit DNS TCP/UDP `53` and the CA's TCP `9000` only within
-the lab network. Do not expose Gitea/Woodpecker application ports `3000` and
-`8000` outside the VM; Woodpecker gRPC on `9000` is loopback-only on the CI
-VM. Woodpecker registration remains closed (`WOODPECKER_OPEN=false`).
+Woodpecker registration remains closed. The agent is in the Docker group,
+which gives it effective root access to `lab-ci`; only trusted repositories
+should be enabled.
 
-Set distinct random values for both the agent and gRPC secrets in the Vault
-file.
+### Step 8: Deploy the scanner VM
 
-The Woodpecker agent runs as a dedicated account in the `docker` group so its
-pipeline steps execute in containers through Docker Engine. Access to the
-Docker socket is effectively root access on `lab-ci`; only trusted
-repositories should be enabled for this agent. Workflow concurrency defaults
-to two to fit the VM's configured resources.
+Create and encrypt the scanner Vault file:
 
-## Extend to other VMs
+```bash
+cp group_vars/scanner/vault.yml.example group_vars/scanner/vault.yml
+openssl rand -hex 32
+```
 
-Add provisioned guests to groups in `inventory/hosts.yml`, define group
-variables under `group_vars/`, and add service-specific roles and plays in
-`playbooks/site.yml`. Keep base configuration such as Docker independent from
-application roles so it can be reused. Inventory generation from the
-provisioner's `examples/lab.yaml` is not implemented yet.
+Set `sonarqube_db_password` to the generated value. The optional
+`trivy_elasticsearch_username` and `trivy_elasticsearch_password` values are
+required only when Elasticsearch authentication is enabled.
+
+```bash
+ansible-vault encrypt group_vars/scanner/vault.yml
+```
+
+The scanner defaults to native SonarQube, OWASP ZAP, and Trivy deployments:
+
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags sonarqube,owasp_zap,trivy,certificates,nginx \
+  --limit lab-scanner \
+  --ask-vault-pass
+```
+
+If one or more components are changed to `docker` in
+`group_vars/scanner.yml`, include the `docker` tag:
+
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags docker,sonarqube,owasp_zap,trivy,certificates,nginx \
+  --limit lab-scanner \
+  --ask-vault-pass
+```
+
+The Docker role is enabled only when at least one scanner component requests
+Docker. `trivy_elasticsearch_url` must be reachable before the Trivy role
+runs.
+
+### Step 9: Deploy observability services
+
+Create and encrypt the observability Vault file:
+
+```bash
+cp group_vars/observability/vault.yml.example \
+  group_vars/observability/vault.yml
+openssl rand -hex 32
+```
+
+Set `grafana_admin_password` to the generated value, then encrypt the file:
+
+```bash
+ansible-vault encrypt group_vars/observability/vault.yml
+```
+
+Deploy the standalone native services and their HTTPS reverse proxies:
+
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags prometheus,grafana,elasticsearch,kibana,certificates,nginx \
+  --limit lab-observability \
+  --ask-vault-pass
+```
+
+The role configuration uses native systemd services:
+
+- Prometheus listens on loopback port `9090`.
+- Grafana listens on loopback port `3000`.
+- Elasticsearch listens on loopback port `9200`.
+- Kibana listens on loopback port `5601`.
+
+Nginx exposes all four service names on HTTPS:
+
+- `https://prometheus.lab.home.arpa/`
+- `https://grafana.lab.home.arpa/`
+- `https://elasticsearch.lab.home.arpa/`
+- `https://kibana.lab.home.arpa/`
+
+The Elasticsearch endpoint is intended for log collection. It uses a
+single-node Elasticsearch configuration with security disabled for the
+trusted lab network. Put collection clients on the lab network and use the
+HTTPS endpoint. Kibana uses the local Elasticsearch endpoint.
+
+### Step 10: Deploy Harbor
+
+Create and encrypt the Harbor Vault file:
+
+```bash
+cp group_vars/harbor/vault.yml.example group_vars/harbor/vault.yml
+openssl rand -hex 32
+openssl rand -hex 32
+openssl rand -hex 8
+```
+
+Set three distinct values:
+
+- `harbor_admin_password`: 64 hexadecimal characters
+- `harbor_db_password`: a different 64-character value
+- `harbor_secret_key`: exactly 16 characters
+
+```bash
+ansible-vault encrypt group_vars/harbor/vault.yml
+```
+
+The Harbor role validates `harbor_archive_sha256` in
+`group_vars/harbor.yml`. Download the configured official release and calculate
+the checksum, then replace the placeholder:
+
+```bash
+curl -fsSL \
+  https://github.com/goharbor/harbor/releases/download/v2.13.0/harbor-offline-installer-v2.13.0.tgz \
+  -o /tmp/harbor-offline-installer-v2.13.0.tgz
+sha256sum /tmp/harbor-offline-installer-v2.13.0.tgz
+```
+
+Deploy Harbor:
+
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags docker,harbor,certificates,nginx \
+  --limit lab-harbor \
+  --ask-vault-pass
+```
+
+The Harbor UI and registry endpoint are at
+`https://harbor.lab.home.arpa/`.
+
+## How the framework works
+
+### Central configuration
+
+`inventory/lab.yml` contains the following sections:
+
+- `domain`: private DNS zone.
+- `dns`: DNS host, IP, and CA DNS name.
+- `ca`: CA port, root certificate path, and certificate validity policy.
+- `role_phases`: deployment order.
+- `common_roles`: roles added to every host.
+- `vm_defaults`: SSH defaults inherited by VM hosts.
+- `vms`: host IP, DNS name, groups, and roles.
+- `services`: service name, target VM, scheme, port, and path.
+
+The inventory script derives:
+
+- `lab_domain`, `lab_dns_ip`, `lab_dns_name`, and `lab_ca_url`.
+- `lab_dns_records` for VM and service names.
+- `lab_services.<name>.domain`, `.url`, and `.ip`.
+- `lab_vm_roles` for each host.
+
+The script validates required fields and VM/service references. It exits with
+an error instead of producing a partially valid inventory.
+
+### Role dispatch
+
+`playbooks/site.yml` has one play. For every host selected by Ansible, it loops
+over `lab_vm_roles` and calls `include_role`.
+
+Roles are sorted by `role_phases`. The current phases are:
+
+1. `bootstrap`: DNS and CA server installation
+2. `trust`: CA trust distribution
+3. `client`: KVM host DNS client configuration
+4. `services`: application and infrastructure services
+
+The common `ca_trust` role is inserted into every host's role list in the
+`trust` phase. Host-specific roles are added after it and sorted by phase.
+
+An optional `enabled` expression can skip a role:
+
+```yaml
+- role: docker
+  phase: services
+  tags: [docker]
+  enabled: "{{ docker_enabled | default(true) }}"
+```
+
+The scanner Docker role uses this mechanism to run only when a scanner
+component requests Docker.
+
+### Tags and limits
+
+The `tags` list on a role is applied to every task in that role. The generic
+dispatcher is tagged `always`, allowing it to enter the role loop whenever
+Ansible runs with `--tags`.
+
+Examples:
+
+```bash
+--tags gitea
+--tags docker,gitea
+--tags certificates,nginx
+```
+
+Ansible's normal `--limit` syntax selects hosts before the role loop:
+
+```bash
+--limit lab-ci
+--limit scanner
+--limit lab_vms
+--limit lab-ci,lab-harbor
+--limit lab_vms:!lab-observability
+```
+
+`--limit` and `--tags` can be used together. A role configured for a host is
+not run when that host is excluded by `--limit`, or when its tag is not
+selected by `--tags`.
+
+## Extend the lab
+
+### Add a VM
+
+Add an entry under `vms` in `inventory/lab.yml`:
+
+```yaml
+vms:
+  lab-new:
+    ip: 10.10.10.50
+    dns_name: lab-new
+    groups: [new_service]
+    roles:
+      - role: docker
+        phase: services
+        tags: [docker]
+      - role: new_service
+        phase: services
+        tags: [new_service]
+```
+
+The host is automatically added to `lab_vms`, `lab_nodes`, and every configured
+group. A host with `ansible_connection: local` is placed in `hypervisor`
+instead of `lab_vms`.
+
+For a new role, add `roles/new_service/tasks/main.yml` and any defaults,
+handlers, templates, or variables needed by that role. Add
+`group_vars/new_service.yml` for shared settings.
+
+### Add a service URL
+
+Add a service entry:
+
+```yaml
+services:
+  new_service:
+    name: new-service
+    vm: lab-new
+    scheme: https
+    port: 443
+    path: /
+```
+
+The inventory script derives:
+
+```text
+domain: new-service.lab.home.arpa
+url: https://new-service.lab.home.arpa/
+ip: 10.10.10.50
+```
+
+It also creates a DNS record for `new-service.lab.home.arpa`. Use the values
+from roles or group variables:
+
+```yaml
+new_service_domain: "{{ lab_services.new_service.domain }}"
+new_service_url: "{{ lab_services.new_service.url }}"
+```
+
+The `vm` value must name a configured VM. Set `port` for a non-standard port;
+the port is omitted from generated URLs when it is `443`.
+
+### Add a role
+
+A role entry has:
+
+```yaml
+- role: new_service
+  phase: services
+  tags: [new_service]
+  enabled: "{{ new_service_enabled | default(true) }}"
+```
+
+- `role` is the directory name under `roles/`.
+- `phase` must exist in `role_phases`.
+- `tags` are applied to every task in the role.
+- `enabled` is optional and may reference group variables.
+
+No playbook edit is needed for a new VM or role. Update `inventory/lab.yml`,
+add the role implementation and group variables, then validate the generated
+inventory.
+
+## Validate changes
+
+Run these checks without connecting to a host:
+
+```bash
+inventory/lab_inventory.py --list
+inventory/lab_inventory.py --host lab-ci
+ansible-inventory --graph
+ansible-playbook playbooks/site.yml --list-hosts
+ansible-playbook playbooks/site.yml --syntax-check
+```
+
+For a new VM, verify that it appears in `lab_vms` and every configured group.
+For a new service, verify that `lab_services.<name>.domain`, `.url`, and `.ip`
+are correct and that the DNS record points to the target VM.

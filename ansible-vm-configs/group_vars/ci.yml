@@ -1,15 +1,15 @@
 ---
 gitea_version: 28.1.0
-gitea_domain: "gitea.{{ lab_domain }}"
-gitea_root_url: "https://{{ gitea_domain }}/"
+gitea_domain: "{{ lab_services.gitea.domain }}"
+gitea_root_url: "{{ lab_services.gitea.url }}"
 gitea_data_dir: /srv/gitea/data
 gitea_http_addr: 127.0.0.1
 gitea_http_port: 3000
 gitea_ssh_port: 2222
 
 woodpecker_version: 3.19.0
-woodpecker_domain: "woodpecker.{{ lab_domain }}"
-woodpecker_host_url: "https://{{ woodpecker_domain }}/"
+woodpecker_domain: "{{ lab_services.woodpecker.domain }}"
+woodpecker_host_url: "{{ lab_services.woodpecker.url }}"
 woodpecker_gitea_url: "{{ gitea_root_url | regex_replace('/$', '') }}"
 woodpecker_http_addr: 127.0.0.1
 woodpecker_http_port: 8000
