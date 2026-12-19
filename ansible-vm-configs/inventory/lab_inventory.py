@@ -196,6 +196,11 @@ def build_inventory(config: dict[str, Any]) -> dict[str, Any]:
         roles.sort(key=lambda role: phase_order[role["phase"]])
         hostvar["lab_vm_roles"] = roles
         hostvar["lab_vm_config"] = vm
+        hostvar["lab_group_vars_files"] = [
+            f"group_vars/{group_name}.yml"
+            for group_name in vm.get("groups", [])
+            if (SCRIPT_DIR.parent / "group_vars" / f"{group_name}.yml").is_file()
+        ]
         hostvars[vm_name] = hostvar
 
         for group_name in vm.get("groups", []):

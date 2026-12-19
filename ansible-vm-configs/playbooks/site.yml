@@ -10,6 +10,16 @@
       tags:
         - always
 
+    - name: Load host group variables
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../{{ lab_group_vars_file }}"
+      loop: "{{ lab_group_vars_files }}"
+      loop_control:
+        loop_var: lab_group_vars_file
+        label: "{{ lab_group_vars_file }}"
+      tags:
+        - always
+
     - name: Run configured role
       ansible.builtin.include_role:
         name: "{{ lab_role.role }}"

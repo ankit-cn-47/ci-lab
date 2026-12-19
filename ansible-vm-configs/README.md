@@ -231,7 +231,8 @@ ansible-playbook playbooks/site.yml \
   --ask-vault-pass
 ```
 
-Woodpecker registration remains closed. The agent is in the Docker group,
+Woodpecker registration is enabled by `woodpecker_open_registration: true`.
+The agent is in the Docker group,
 which gives it effective root access to `lab-ci`; only trusted repositories
 should be enabled.
 
@@ -540,3 +541,227 @@ ansible-playbook playbooks/site.yml --syntax-check
 For a new VM, verify that it appears in `lab_vms` and every configured group.
 For a new service, verify that `lab_services.<name>.domain`, `.url`, and `.ip`
 are correct and that the DNS record points to the target VM.
+
+## Lab2 troubleshooting and verification
+
+Lab2 is intentionally separate from the original lab:
+
+- VM provisioner: `kvm-lab/examples/lab2.yml`
+- Ansible topology: `inventory/lab2.yml`
+- Ansible inventory wrapper: `inventory/lab2_inventory.py`
+- Network: `devops-lab2-network`, `172.30.0.0/24`
+- DNS zone: `lab2.home.arpa`
+- DNS/CA VM: `lab2-dns`, `172.30.0.2`
+- CI VM: `lab2-ci`, `172.30.0.10`
+
+Use `-i inventory/lab2_inventory.py` for every lab2 Ansible command. Do not
+use the default `inventory/lab_inventory.py` when configuring lab2.
+
+### Verify the lab2 inventory
+
+```bash
+inventory/lab2_inventory.py --host lab2-dns
+inventory/lab2_inventory.py --host lab2-ci
+ansible-inventory -i inventory/lab2_inventory.py --graph
+ansible-playbook -i inventory/lab2_inventory.py \
+  playbooks/site.yml --list-hosts --limit lab2-ci
+```
+
+Confirm:
+
+- `lab2-dns` has IP `172.30.0.2`.
+- `lab2-ci` has IP `172.30.0.10`.
+- `lab_vault_file` is `group_vars/all/vault.yml`.
+- `lab_group_vars_files` contains `group_vars/ci.yml` for `lab2-ci`.
+- `lab_services.gitea.url` is
+  `https://gitea.lab2.home.arpa/`.
+- `lab_services.woodpecker.url` is
+  `https://woodpecker.lab2.home.arpa/`.
+
+### Verify DNS and CA services
+
+On `lab2-dns`:
+
+```bash
+systemctl is-active dns
+systemctl is-active step-ca
+dig @127.0.0.1 lab2-dns.lab2.home.arpa A +short
+dig @127.0.0.1 ca.lab2.home.arpa A +short
+curl --fail https://ca.lab2.home.arpa:9000/health
+```
+
+Expected:
+
+- Both systemd services are `active`.
+- Both DNS queries return `172.30.0.2`.
+- The CA health command returns `{"status":"ok"}`.
+
+Do not use `https://127.0.0.1:9000/health` for certificate verification.
+The CA certificate is issued for `ca.lab2.home.arpa`, not `127.0.0.1`.
+
+### Verify CA trust
+
+On `lab2-dns`:
+
+```bash
+openssl verify \
+  -CAfile /etc/ssl/certs/ca-certificates.crt \
+  /usr/local/share/ca-certificates/lab2-root-ca.crt
+```
+
+The output should end with:
+
+```text
+/usr/local/share/ca-certificates/lab2-root-ca.crt: OK
+```
+
+The root certificate fingerprint is:
+
+```text
+66:7D:C6:ED:79:32:55:C4:7C:BF:E6:DA:8A:03:D0:F1:C3:4B:D6:FB:F3:8B:18:C3:80:37:EB:00:20:2D:4D:A9
+```
+
+### Verify Gitea and Woodpecker HTTPS
+
+On `lab2-ci`:
+
+```bash
+systemctl is-active gitea
+systemctl is-active nginx
+nginx -t
+curl --fail http://127.0.0.1:3000/
+```
+
+Gitea is healthy when `gitea.service` and Nginx are active, the loopback
+request succeeds, and `nginx -t` passes.
+
+The first Gitea browser request should show the Gitea installation page.
+Complete the initial administrator setup before creating the Woodpecker OAuth
+application.
+
+For Woodpecker:
+
+```bash
+systemctl is-active woodpecker-server
+systemctl is-active woodpecker-agent
+curl --fail http://127.0.0.1:8000/
+```
+
+The Woodpecker role requires the encrypted CI Vault variables:
+
+- `woodpecker_gitea_client_id`
+- `woodpecker_gitea_client_secret`
+- `woodpecker_agent_secret`
+- `woodpecker_grpc_secret`
+
+The agent and gRPC secrets must be distinct.
+
+### Configure controller DNS
+
+The controller's resolver must route `lab2.home.arpa` to `172.30.0.2`.
+The lab2 inventory includes `kvm-host` with the `lab_dns_client` role.
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags ca,ca_trust,dns_client \
+  --limit lab2-dns,kvm-host \
+  --ask-vault-pass \
+  --ask-become-pass
+```
+
+Verify:
+
+```bash
+resolvectl status
+resolvectl query gitea.lab2.home.arpa
+resolvectl query woodpecker.lab2.home.arpa
+```
+
+The queries should return `172.30.0.10`.
+
+The role writes a host-specific file:
+
+```text
+/etc/systemd/resolved.conf.d/10-lab2-dns.conf
+```
+
+This permits the original `lab.home.arpa` routing and lab2 routing to coexist.
+
+### Trust the lab2 root CA in Brave
+
+The host trust store and browser trust are separate. The browser must import
+the lab2 root CA even when `curl` succeeds with system trust.
+
+Download the root CA:
+
+```bash
+scp -i ~/.ssh/id_ed25519 \
+  lab@172.30.0.2:/usr/local/share/ca-certificates/lab2-root-ca.crt \
+  /tmp/lab2-root-ca.crt
+```
+
+Verify the downloaded certificate:
+
+```bash
+openssl x509 \
+  -in /tmp/lab2-root-ca.crt \
+  -noout \
+  -subject \
+  -fingerprint \
+  -sha256
+```
+
+Install the NSS certificate tool and import it into Brave's shared NSS
+database:
+
+```bash
+sudo apt update
+sudo apt install -y libnss3-tools
+
+certutil -d sql:$HOME/.pki/nssdb \
+  -D -n "Lab2 Internal CA" 2>/dev/null || true
+
+certutil -d sql:$HOME/.pki/nssdb \
+  -A -t "C,, " \
+  -n "Lab2 Internal CA" \
+  -i /tmp/lab2-root-ca.crt
+```
+
+Verify:
+
+```bash
+certutil -d sql:$HOME/.pki/nssdb \
+  -L -n "Lab2 Internal CA"
+```
+
+Close and reopen Brave, then load:
+
+```text
+https://gitea.lab2.home.arpa/
+https://woodpecker.lab2.home.arpa/
+```
+
+The browser should show a secure connection.
+
+### Known issues already resolved
+
+The following failures should not recur during later VM configuration:
+
+- `vmctl` bridge collision: `devops-lab-network` and
+  `devops-lab2-network` previously generated the same `virbr-devops-l`
+  bridge. `vmctl` now uses deterministic hash-based bridge names.
+- Missing Vault variables: `--ask-vault-pass` decrypts a file only when
+  Ansible loads it. The framework now declares `vault_file` in each topology
+  and loads it through `include_vars`.
+- Undefined CI variables: the generic playbook now discovers and loads
+  `group_vars/<group>.yml` for each host.
+- Hard-coded DNS host: `ca_trust` now uses `lab_dns_host`, so lab and lab2
+  can have different DNS VM names.
+- Hard-coded DNS client filename: the resolved configuration now uses
+  `10-{{ lab_dns_host }}.conf`, allowing both lab DNS domains to coexist.
+- Woodpecker registration closed: `WOODPECKER_OPEN` is now configurable and
+  `group_vars/ci.yml` enables registration.
+- Browser not secure: system trust and browser trust are separate. Import
+  the lab2 root CA into Brave's NSS database.

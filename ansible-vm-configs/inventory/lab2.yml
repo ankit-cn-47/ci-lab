@@ -65,6 +65,14 @@ vms:
         phase: services
         tags: [nginx]
 
+  kvm-host:
+    ansible_connection: local
+    groups: [hypervisor]
+    roles:
+      - role: lab_dns_client
+        phase: client
+        tags: [dns, dns_client]
+
 services:
   gitea:
     name: gitea
