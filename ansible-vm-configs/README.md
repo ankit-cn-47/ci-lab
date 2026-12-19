@@ -66,6 +66,86 @@ The following versions have been tested in the lab2 deployment:
 
 SonarQube 26.12 requires Java 21 or Java 25. The native role uses Java 21.
 
+## How the framework works
+
+### Central configuration
+
+`inventory/lab.yml` contains the following sections:
+
+- `domain`: private DNS zone.
+- `dns`: DNS host, IP, and CA DNS name.
+- `ca`: CA port, root certificate path, and certificate validity policy.
+- `role_phases`: deployment order.
+- `common_roles`: roles added to every host.
+- `vm_defaults`: SSH defaults inherited by VM hosts.
+- `vms`: host IP, DNS name, groups, and roles.
+- `services`: service name, target VM, scheme, port, and path.
+
+The inventory script derives:
+
+- `lab_domain`, `lab_dns_ip`, `lab_dns_name`, and `lab_ca_url`.
+- `lab_dns_records` for VM and service names.
+- `lab_services.<name>.domain`, `.url`, and `.ip`.
+- `lab_vm_roles` for each host.
+
+The script validates required fields and VM/service references. It exits with
+an error instead of producing a partially valid inventory.
+
+### Role dispatch
+
+`playbooks/site.yml` has one play. For every host selected by Ansible, it loops
+over `lab_vm_roles` and calls `include_role`.
+
+Roles are sorted by `role_phases`. The current phases are:
+
+1. `bootstrap`: DNS and CA server installation
+2. `trust`: CA trust distribution
+3. `client`: KVM host DNS client configuration
+4. `services`: application and infrastructure services
+
+The common `ca_trust` role is inserted into every host's role list in the
+`trust` phase. Host-specific roles are added after it and sorted by phase.
+
+An optional `enabled` expression can skip a role:
+
+```yaml
+- role: docker
+  phase: services
+  tags: [docker]
+  enabled: "{{ docker_enabled | default(true) }}"
+```
+
+The scanner Docker role uses this mechanism to run only when a scanner
+component requests Docker.
+
+### Tags and limits
+
+The `tags` list on a role is applied to every task in that role. The generic
+dispatcher is tagged `always`, allowing it to enter the role loop whenever
+Ansible runs with `--tags`.
+
+Examples:
+
+```bash
+--tags gitea
+--tags docker,gitea
+--tags certificates,nginx
+```
+
+Ansible's normal `--limit` syntax selects hosts before the role loop:
+
+```bash
+--limit lab-ci
+--limit scanner
+--limit lab_vms
+--limit lab-ci,lab-harbor
+--limit lab_vms:!lab-observability
+```
+
+`--limit` and `--tags` can be used together. A role configured for a host is
+not run when that host is excluded by `--limit`, or when its tag is not
+selected by `--tags`.
+
 ## Prerequisites
 
 Run commands from this repository's root.
@@ -256,56 +336,25 @@ The agent is in the Docker group,
 which gives it effective root access to `lab-ci`; only trusted repositories
 should be enabled.
 
-### Step 8: Deploy the scanner VM
+### Step 8: Deploy observability services
 
-Create and encrypt the scanner Vault file:
+The observability Nginx role also reads Trivy's Elasticsearch credentials from
+the scanner Vault. Create both Vault files before deploying these services.
 
-```bash
-cp group_vars/scanner/vault.yml.example group_vars/scanner/vault.yml
-openssl rand -hex 32
-```
-
-Set `sonarqube_db_password` to a value of at least 2 characters. A generated
-64-character value remains recommended.
-
-Set the dedicated Trivy Elasticsearch credentials:
+Create the scanner Vault and set `sonarqube_db_password` to a value of at
+least 2 characters. A generated 64-character value remains recommended. Set
+the dedicated Trivy Elasticsearch credentials:
 
 - `trivy_elasticsearch_username`: the basic-auth username, normally `trivy`
 - `trivy_elasticsearch_password`: a password of at least 2 characters
 
-The observability role reads these values from the scanner Vault and configures
-Nginx basic authentication for the external Elasticsearch HTTPS endpoint.
-The internal Kibana-to-Elasticsearch connection remains unauthenticated on
-loopback.
+Encrypt the scanner Vault:
 
 ```bash
+cp group_vars/scanner/vault.yml.example group_vars/scanner/vault.yml
+openssl rand -hex 32
 ansible-vault encrypt group_vars/scanner/vault.yml
 ```
-
-The scanner defaults to native SonarQube, OWASP ZAP, and Trivy deployments:
-
-```bash
-ansible-playbook playbooks/site.yml \
-  --tags sonarqube,owasp_zap,trivy,certificates,nginx \
-  --limit lab-scanner \
-  --ask-vault-pass
-```
-
-If one or more components are changed to `docker` in
-`group_vars/scanner.yml`, include the `docker` tag:
-
-```bash
-ansible-playbook playbooks/site.yml \
-  --tags docker,sonarqube,owasp_zap,trivy,certificates,nginx \
-  --limit lab-scanner \
-  --ask-vault-pass
-```
-
-The Docker role is enabled only when at least one scanner component requests
-Docker. `trivy_elasticsearch_url` must be reachable before the Trivy role
-runs.
-
-### Step 9: Deploy observability services
 
 Create and encrypt the observability Vault file:
 
@@ -349,7 +398,7 @@ single-node Elasticsearch configuration with security disabled for the
 trusted lab network. Put collection clients on the lab network and use the
 HTTPS endpoint. Kibana uses the local Elasticsearch endpoint.
 
-### Step 10: Deploy Harbor
+### Step 9: Deploy Harbor
 
 Create and encrypt the Harbor Vault file:
 
@@ -397,85 +446,35 @@ ansible-playbook playbooks/site.yml \
 The Harbor UI and registry endpoint are at
 `https://harbor.lab.home.arpa/`.
 
-## How the framework works
+### Step 10: Deploy the scanner VM
 
-### Central configuration
+Trivy sends reports to Elasticsearch, so observability must be deployed first.
+The scanner Vault was created in Step 8. The observability role uses its Trivy
+credentials for Nginx basic authentication on the external Elasticsearch
+HTTPS endpoint. Kibana connects to Elasticsearch locally on loopback.
 
-`inventory/lab.yml` contains the following sections:
-
-- `domain`: private DNS zone.
-- `dns`: DNS host, IP, and CA DNS name.
-- `ca`: CA port, root certificate path, and certificate validity policy.
-- `role_phases`: deployment order.
-- `common_roles`: roles added to every host.
-- `vm_defaults`: SSH defaults inherited by VM hosts.
-- `vms`: host IP, DNS name, groups, and roles.
-- `services`: service name, target VM, scheme, port, and path.
-
-The inventory script derives:
-
-- `lab_domain`, `lab_dns_ip`, `lab_dns_name`, and `lab_ca_url`.
-- `lab_dns_records` for VM and service names.
-- `lab_services.<name>.domain`, `.url`, and `.ip`.
-- `lab_vm_roles` for each host.
-
-The script validates required fields and VM/service references. It exits with
-an error instead of producing a partially valid inventory.
-
-### Role dispatch
-
-`playbooks/site.yml` has one play. For every host selected by Ansible, it loops
-over `lab_vm_roles` and calls `include_role`.
-
-Roles are sorted by `role_phases`. The current phases are:
-
-1. `bootstrap`: DNS and CA server installation
-2. `trust`: CA trust distribution
-3. `client`: KVM host DNS client configuration
-4. `services`: application and infrastructure services
-
-The common `ca_trust` role is inserted into every host's role list in the
-`trust` phase. Host-specific roles are added after it and sorted by phase.
-
-An optional `enabled` expression can skip a role:
-
-```yaml
-- role: docker
-  phase: services
-  tags: [docker]
-  enabled: "{{ docker_enabled | default(true) }}"
-```
-
-The scanner Docker role uses this mechanism to run only when a scanner
-component requests Docker.
-
-### Tags and limits
-
-The `tags` list on a role is applied to every task in that role. The generic
-dispatcher is tagged `always`, allowing it to enter the role loop whenever
-Ansible runs with `--tags`.
-
-Examples:
+The scanner defaults to native SonarQube, OWASP ZAP, and Trivy deployments:
 
 ```bash
---tags gitea
---tags docker,gitea
---tags certificates,nginx
+ansible-playbook playbooks/site.yml \
+  --tags sonarqube,owasp_zap,trivy,certificates,nginx \
+  --limit lab-scanner \
+  --ask-vault-pass
 ```
 
-Ansible's normal `--limit` syntax selects hosts before the role loop:
+If one or more components are changed to `docker` in
+`group_vars/scanner.yml`, include the `docker` tag:
 
 ```bash
---limit lab-ci
---limit scanner
---limit lab_vms
---limit lab-ci,lab-harbor
---limit lab_vms:!lab-observability
+ansible-playbook playbooks/site.yml \
+  --tags docker,sonarqube,owasp_zap,trivy,certificates,nginx \
+  --limit lab-scanner \
+  --ask-vault-pass
 ```
 
-`--limit` and `--tags` can be used together. A role configured for a host is
-not run when that host is excluded by `--limit`, or when its tag is not
-selected by `--tags`.
+The Docker role is enabled only when at least one scanner component requests
+Docker. `trivy_elasticsearch_url` must be reachable before the Trivy role
+runs.
 
 ## Extend the lab
 
