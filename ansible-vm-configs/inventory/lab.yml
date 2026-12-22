@@ -88,6 +88,9 @@ vms:
     dns_name: lab-observability
     groups: [observability, app_servers]
     roles:
+      - role: jaeger
+        phase: services
+        tags: [jaeger]
       - role: prometheus
         phase: services
         tags: [prometheus]
@@ -200,6 +203,18 @@ services:
     path: /
   kibana:
     name: kibana
+    vm: lab-observability
+    scheme: https
+    port: 443
+    path: /
+  jaeger:
+    name: jaeger
+    vm: lab-observability
+    scheme: https
+    port: 443
+    path: /
+  jaeger_otlp:
+    name: otlp-jaeger
     vm: lab-observability
     scheme: https
     port: 443

@@ -18,6 +18,16 @@ kibana_http_addr: 127.0.0.1
 kibana_http_port: 5601
 kibana_version: 8.17.1
 
+jaeger_domain: "{{ lab_services.jaeger.domain }}"
+jaeger_otlp_domain: "{{ lab_services.jaeger_otlp.domain }}"
+jaeger_http_addr: 127.0.0.1
+jaeger_ui_port: 16686
+jaeger_otlp_grpc_port: 4317
+jaeger_otlp_http_port: 4318
+jaeger_version: 2.23.0
+jaeger_data_dir: /var/lib/jaeger
+jaeger_span_ttl: 720h
+
 nginx_tls_certificate_dir: /etc/ssl/certs
 nginx_tls_private_key_dir: /etc/ssl/private
 nginx_tls_certificate_extension: crt
@@ -31,6 +41,10 @@ nginx_elasticsearch_certificate: "{{ nginx_tls_certificate_dir }}/{{ elasticsear
 nginx_elasticsearch_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ elasticsearch_domain }}.{{ nginx_tls_private_key_extension }}"
 nginx_kibana_certificate: "{{ nginx_tls_certificate_dir }}/{{ kibana_domain }}.{{ nginx_tls_certificate_extension }}"
 nginx_kibana_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ kibana_domain }}.{{ nginx_tls_private_key_extension }}"
+nginx_jaeger_certificate: "{{ nginx_tls_certificate_dir }}/{{ jaeger_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_jaeger_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ jaeger_domain }}.{{ nginx_tls_private_key_extension }}"
+nginx_jaeger_otlp_certificate: "{{ nginx_tls_certificate_dir }}/{{ jaeger_otlp_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_jaeger_otlp_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ jaeger_otlp_domain }}.{{ nginx_tls_private_key_extension }}"
 
 step_ca_certificates:
   - name: prometheus
@@ -41,3 +55,7 @@ step_ca_certificates:
     domain: "{{ elasticsearch_domain }}"
   - name: kibana
     domain: "{{ kibana_domain }}"
+  - name: jaeger
+    domain: "{{ jaeger_domain }}"
+  - name: jaeger-otlp
+    domain: "{{ jaeger_otlp_domain }}"

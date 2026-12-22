@@ -1,0 +1,22 @@
+[Unit]
+Description=Jaeger all-in-one tracing backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ jaeger_service_user }}
+Group={{ jaeger_service_group }}
+WorkingDirectory={{ jaeger_data_dir }}
+ExecStart=/usr/local/bin/jaeger --config {{ jaeger_config_dir }}/jaeger.yml
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ jaeger_data_dir }}
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

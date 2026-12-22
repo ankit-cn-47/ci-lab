@@ -63,6 +63,10 @@
     - "{{ nginx_elasticsearch_certificate_key }}"
     - "{{ nginx_kibana_certificate }}"
     - "{{ nginx_kibana_certificate_key }}"
+    - "{{ nginx_jaeger_certificate }}"
+    - "{{ nginx_jaeger_certificate_key }}"
+    - "{{ nginx_jaeger_otlp_certificate }}"
+    - "{{ nginx_jaeger_otlp_certificate_key }}"
   register: observability_nginx_certificate_stats
 
 - name: Validate observability TLS certificate paths
@@ -70,7 +74,7 @@
     that:
       - observability_nginx_certificate_stats.results | map(attribute='stat.exists') | min
     fail_msg: >-
-      Set the Prometheus, Grafana, Elasticsearch, and Kibana TLS paths to
+      Set the Prometheus, Grafana, Elasticsearch, Kibana, and Jaeger TLS paths to
       files present on lab-observability in group_vars/observability.yml.
 
 - name: Install Nginx

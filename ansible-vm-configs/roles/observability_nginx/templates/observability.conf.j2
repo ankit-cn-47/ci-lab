@@ -1,7 +1,7 @@
 server {
     listen 80;
     listen [::]:80;
-    server_name {{ prometheus_domain }} {{ grafana_domain }} {{ elasticsearch_domain }} {{ kibana_domain }};
+    server_name {{ prometheus_domain }} {{ grafana_domain }} {{ elasticsearch_domain }} {{ kibana_domain }} {{ jaeger_domain }} {{ jaeger_otlp_domain }};
     return 301 https://$host$request_uri;
 }
 
@@ -81,6 +81,48 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 300s;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name {{ jaeger_domain }};
+
+    ssl_certificate {{ nginx_jaeger_certificate }};
+    ssl_certificate_key {{ nginx_jaeger_certificate_key }};
+
+    location / {
+        proxy_pass http://{{ jaeger_http_addr }}:{{ jaeger_ui_port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name {{ jaeger_otlp_domain }};
+
+    ssl_certificate {{ nginx_jaeger_otlp_certificate }};
+    ssl_certificate_key {{ nginx_jaeger_otlp_certificate_key }};
+
+    location / {
+        grpc_pass grpc://{{ jaeger_http_addr }}:{{ jaeger_otlp_grpc_port }};
+        grpc_set_header Host $host;
+        grpc_read_timeout 300s;
+        grpc_send_timeout 300s;
+    }
+
+    location /v1/ {
+        proxy_pass http://{{ jaeger_http_addr }}:{{ jaeger_otlp_http_port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 300s;
     }

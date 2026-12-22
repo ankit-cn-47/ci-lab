@@ -1,0 +1,13 @@
+---
+jaeger_version: 2.23.0
+jaeger_release_url: "https://github.com/jaegertracing/jaeger/releases/download/v{{ jaeger_version }}"
+jaeger_http_addr: 127.0.0.1
+jaeger_ui_port: 16686
+jaeger_otlp_grpc_port: 4317
+jaeger_otlp_http_port: 4318
+jaeger_data_dir: /var/lib/jaeger
+jaeger_service_user: jaeger
+jaeger_service_group: jaeger
+jaeger_span_ttl: 720h
+jaeger_install_dir: /usr/local/lib/jaeger
+jaeger_config_dir: /etc/jaeger

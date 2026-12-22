@@ -20,7 +20,7 @@ The current topology is:
 | `lab-dns` | `10.10.10.2` | Technitium DNS, Smallstep CA |
 | `lab-ci` | `10.10.10.10` | Docker, Gitea, Woodpecker, Nginx |
 | `lab-harbor` | `10.10.10.20` | Docker, Harbor, Nginx |
-| `lab-observability` | `10.10.10.30` | Prometheus, Grafana, Elasticsearch, Kibana, Nginx |
+| `lab-observability` | `10.10.10.30` | Prometheus, Grafana, Elasticsearch, Kibana, Jaeger, Nginx |
 | `lab-scanner` | `10.10.10.40` | SonarQube, OWASP ZAP, Trivy, Nginx |
 | `kvm-host` | local | Lab DNS client |
 
@@ -41,6 +41,8 @@ The generated service URLs are:
 | Grafana | `https://grafana.lab.home.arpa/` |
 | Elasticsearch collection endpoint | `https://elasticsearch.lab.home.arpa/` |
 | Kibana | `https://kibana.lab.home.arpa/` |
+| Jaeger UI | `https://jaeger.lab.home.arpa/` |
+| Jaeger OTLP | `https://otlp-jaeger.lab.home.arpa/` |
 
 The service URLs and DNS records are derived from `domain`, `services`, and
 the target VM's `ip` in `inventory/lab.yml`. They should not be duplicated in
@@ -200,16 +202,45 @@ Run commands from this repository's root.
    export ANSIBLE_CONFIG="$HOME/.config/ansible/ansible-vm-configs.cfg"
    ```
 
-## Bootstrap the lab
+## Bootstrap the original `lab.home.arpa` lab
 
-The bootstrap has dependencies, so perform these steps in order.
+This section is for `inventory/lab.yml` and `kvm-lab/examples/lab.yaml`.
+Deploy in dependency order, one VM at a time. The VM provisioner applies every
+VM listed in its YAML config; Ansible's `--limit` selects which VM's services
+to configure.
 
-### Step 1: Create the shared Vault file
+### Step 1: Set and apply the VM config
+
+Review guest resources, static IPs, SSH key, and DNS forwarder in
+`kvm-lab/examples/lab.yaml`, and make sure `inventory/lab.yml` has matching
+host names/IPs and service roles. From the workspace root, validate, plan, and
+apply the VM config:
+
+```bash
+cd /home/ankit/Desktop/ci-lab
+sudo -E env HOME="$HOME" python3 kvm-lab/vmctl.py validate kvm-lab/examples/lab.yaml
+sudo -E env HOME="$HOME" python3 kvm-lab/vmctl.py plan kvm-lab/examples/lab.yaml
+sudo -E env HOME="$HOME" python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab.yaml
+```
+
+`vmctl apply` provisions every VM in the supplied config; it has no VM
+selector. To provision a guest separately, supply a VM-specific config that
+retains the shared network and contains that VM entry.
+
+Confirm the guests exist before configuring them with Ansible:
+
+```bash
+virsh -c qemu:///system list --all
+ansible lab_vms -m ansible.builtin.ping
+```
+
+### Step 2: Create shared secrets and validate inventory
 
 The DNS and CA roles require three distinct secrets from
 `group_vars/all/vault.yml.example`.
 
 ```bash
+cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
 cp group_vars/all/vault.yml.example group_vars/all/vault.yml
 openssl rand -hex 32
 openssl rand -hex 32
@@ -231,7 +262,25 @@ ansible-vault encrypt group_vars/all/vault.yml
 Keep the Smallstep passwords unchanged after the CA is initialized. The
 provisioner password is also used by service certificate clients.
 
-### Step 2: Validate the generated inventory
+Before the first playbook run, create and encrypt the Vault files for every
+VM that will be included in the CA trust run (`lab-ci`, `lab-harbor`,
+`lab-observability`, and `lab-scanner`). The site playbook loads each
+limited host's Vault files before applying tags. Use the service sections
+below for their required variables. For CI, use temporary OAuth client values
+until Gitea creates the real OAuth application in Step 5; replace those two
+values before deploying Woodpecker in Step 7.
+
+Create the initial CI Vault now so the first CA trust run can load it:
+
+```bash
+cp group_vars/ci/vault.yml.example group_vars/ci/vault.yml
+openssl rand -hex 32
+openssl rand -hex 32
+# Fill all four values; use temporary OAuth ID/secret until Gitea setup.
+ansible-vault encrypt group_vars/ci/vault.yml
+```
+
+Validate the generated inventory and confirm the configured VM roles:
 
 ```bash
 inventory/lab_inventory.py --list
@@ -244,10 +293,11 @@ ansible-playbook playbooks/site.yml --syntax-check
 The inventory graph should contain `lab_vms`, `lab_nodes`, `hypervisor`, and
 the configured groups such as `ci`, `harbor`, `scanner`, and `lab_dns`.
 
-### Step 3: Bootstrap DNS, CA, and VM trust
+### Step 3: Configure `lab-dns` (DNS and CA)
 
-This run installs Technitium and Smallstep on `lab-dns`, creates the lab DNS
-zone and records, and distributes the CA root to all VMs:
+The DNS and CA services are configured by `inventory/lab.yml` and use the
+shared `group_vars/all/vault.yml` secrets. Run DNS, CA, and trust together so
+the play reads the CA root from `lab-dns` and distributes it to the VMs:
 
 ```bash
 ansible-playbook playbooks/site.yml \
@@ -256,13 +306,19 @@ ansible-playbook playbooks/site.yml \
   --ask-vault-pass
 ```
 
-The `lab-dns` host runs `technitium_dns` and `step_ca_server`. The selected
-VMs run the common `ca_trust` role.
+`inventory/lab.yml` assigns `technitium_dns` and `step_ca_server` to
+`lab-dns`; the settings are in its `dns`/`ca` sections and the secrets are in
+the shared Vault. Verify DNS and CA health:
 
-### Step 4: Configure KVM host DNS and trust
+```bash
+dig @10.10.10.2 gitea.lab.home.arpa A +short
+curl --fail https://ca.lab.home.arpa:9000/health
+```
 
-The KVM host needs the CA root fact from `lab-dns`, so include `lab-dns` in
-the limit:
+### Step 4: Configure CA trust on VMs and DNS on KVM host
+
+Configure KVM host DNS/trust in a separate run, including `lab-dns` so the
+play can read the CA root again:
 
 ```bash
 ansible-playbook playbooks/site.yml \
@@ -273,12 +329,18 @@ ansible-playbook playbooks/site.yml \
 ```
 
 This distributes the CA root to `kvm-host` and configures split DNS for
-`lab.home.arpa`. The `lab-dns` role is also available to this run because
-`lab-dns` is included.
+`lab.home.arpa` there.
 
-### Step 5: Deploy Gitea
+### Step 5: Configure `lab-ci` (Gitea, then Woodpecker)
 
-The initial Gitea deployment does not require the CI Vault file:
+`inventory/lab.yml` assigns Docker, Gitea, Woodpecker, certificate, and Nginx
+roles to `lab-ci`. `group_vars/ci.yml` contains versions and service settings.
+Gitea needs no CI Vault values for its first deployment.
+
+The CI Vault file must already exist because the site playbook loads it
+before applying tags. Create it with temporary OAuth client values and
+generated agent/gRPC secrets before the first playbook run. Gitea does not
+use those OAuth values during its initial deployment:
 
 ```bash
 ansible-playbook playbooks/site.yml \
@@ -299,14 +361,14 @@ application:
    `https://woodpecker.lab.home.arpa/authorize`.
 4. Copy the client ID and client secret.
 
-### Step 6: Create the CI Vault file
+### Step 6: Update the CI Vault after Gitea OAuth
 
-Copy the example and replace all four placeholders:
+After creating the Gitea OAuth application, replace the temporary OAuth
+client ID/secret in the existing CI Vault. Keep its generated agent/gRPC
+secrets, using Ansible Vault's edit command:
 
 ```bash
-cp group_vars/ci/vault.yml.example group_vars/ci/vault.yml
-openssl rand -hex 32
-openssl rand -hex 32
+ansible-vault edit group_vars/ci/vault.yml
 ```
 
 Set:
@@ -315,12 +377,6 @@ Set:
 - `woodpecker_gitea_client_secret`: Gitea OAuth client secret
 - `woodpecker_agent_secret`: one generated random value
 - `woodpecker_grpc_secret`: a different generated random value
-
-Encrypt the file:
-
-```bash
-ansible-vault encrypt group_vars/ci/vault.yml
-```
 
 ### Step 7: Deploy Woodpecker
 
@@ -336,14 +392,25 @@ The agent is in the Docker group,
 which gives it effective root access to `lab-ci`; only trusted repositories
 should be enabled.
 
-### Step 8: Deploy observability services
+Verify both CI URLs before continuing:
 
-The observability Nginx role also reads Trivy's Elasticsearch credentials from
-the scanner Vault. Create both Vault files before deploying these services.
+```bash
+curl --fail --head https://gitea.lab.home.arpa/
+curl --fail --head https://woodpecker.lab.home.arpa/
+```
+
+### Step 8: Configure `lab-observability` (observability services)
+
+`inventory/lab.yml` assigns Prometheus, Grafana, Elasticsearch, Kibana, Jaeger,
+certificate, and Nginx roles to this VM. `group_vars/observability.yml`
+contains versions, ports, and Jaeger retention. Grafana's admin password is
+in `group_vars/observability/vault.yml`. The Nginx role also reads Trivy's
+credentials from `group_vars/scanner/vault.yml`, so prepare the scanner Vault
+before deploying this VM, even though scanner workloads come later.
 
 Create the scanner Vault and set `sonarqube_db_password` to a value of at
-least 2 characters. A generated 64-character value remains recommended. Set
-the dedicated Trivy Elasticsearch credentials:
+least 2 characters. Generate a separate dedicated password for Trivy's
+Elasticsearch basic authentication:
 
 - `trivy_elasticsearch_username`: the basic-auth username, normally `trivy`
 - `trivy_elasticsearch_password`: a password of at least 2 characters
@@ -352,6 +419,7 @@ Encrypt the scanner Vault:
 
 ```bash
 cp group_vars/scanner/vault.yml.example group_vars/scanner/vault.yml
+openssl rand -hex 32
 openssl rand -hex 32
 ansible-vault encrypt group_vars/scanner/vault.yml
 ```
@@ -370,11 +438,11 @@ Set `grafana_admin_password` to the generated value, then encrypt the file:
 ansible-vault encrypt group_vars/observability/vault.yml
 ```
 
-Deploy the standalone native services and their HTTPS reverse proxies:
+Deploy the native services on this VM as a collection:
 
 ```bash
 ansible-playbook playbooks/site.yml \
-  --tags prometheus,grafana,elasticsearch,kibana,certificates,nginx \
+  --tags jaeger,prometheus,grafana,elasticsearch,kibana,certificates,nginx \
   --limit lab-observability \
   --ask-vault-pass
 ```
@@ -385,20 +453,53 @@ The role configuration uses native systemd services:
 - Grafana listens on loopback port `3000`.
 - Elasticsearch listens on loopback port `9200`.
 - Kibana listens on loopback port `5601`.
+- Jaeger runs natively under systemd with Badger storage at
+  `/var/lib/jaeger` and a 30-day trace TTL.
 
-Nginx exposes all four service names on HTTPS:
+For one backend at a time, use its service tag and add
+`certificates,nginx` when you want its HTTPS route updated in the same run:
+
+| Backend | Service tag |
+|---|---|
+| Prometheus | `prometheus` |
+| Grafana | `grafana` |
+| Elasticsearch | `elasticsearch` |
+| Kibana | `kibana` |
+| Jaeger | `jaeger` |
+
+For example, run `--tags jaeger,certificates,nginx --limit lab-observability`.
+The collection command above selects all five backend tags together.
+
+Nginx exposes all configured service names on HTTPS:
 
 - `https://prometheus.lab.home.arpa/`
 - `https://grafana.lab.home.arpa/`
 - `https://elasticsearch.lab.home.arpa/`
 - `https://kibana.lab.home.arpa/`
+- `https://jaeger.lab.home.arpa/`
+- `https://otlp-jaeger.lab.home.arpa/`
 
 The Elasticsearch endpoint is intended for log collection. It uses a
 single-node Elasticsearch configuration with security disabled for the
 trusted lab network. Put collection clients on the lab network and use the
 HTTPS endpoint. Kibana uses the local Elasticsearch endpoint.
 
-### Step 9: Deploy Harbor
+Jaeger OTLP/HTTP uses `https://otlp-jaeger.lab.home.arpa/v1/traces`; OTLP/gRPC
+uses `otlp-jaeger.lab.home.arpa:443` with TLS. Verify before deploying Trivy:
+
+```bash
+curl --fail --head https://jaeger.lab.home.arpa/
+curl --fail --head https://grafana.lab.home.arpa/
+curl --fail --user 'trivy:<trivy-elasticsearch-password>' \
+  https://elasticsearch.lab.home.arpa/
+```
+
+### Step 9: Configure `lab-harbor`
+
+`inventory/lab.yml` assigns Docker, Harbor, certificate, and Nginx roles.
+`group_vars/harbor.yml` contains the release/checksum and project settings;
+`group_vars/harbor/vault.yml` contains the admin password, database password,
+and 16-character secret key.
 
 Create and encrypt the Harbor Vault file:
 
@@ -423,17 +524,6 @@ database passwords.
 ansible-vault encrypt group_vars/harbor/vault.yml
 ```
 
-The Harbor role validates `harbor_archive_sha256` in
-`group_vars/harbor.yml`. Download the configured official release and calculate
-the checksum, then replace the placeholder:
-
-```bash
-curl -fsSL \
-  https://github.com/goharbor/harbor/releases/download/v2.13.0/harbor-offline-installer-v2.13.0.tgz \
-  -o /tmp/harbor-offline-installer-v2.13.0.tgz
-sha256sum /tmp/harbor-offline-installer-v2.13.0.tgz
-```
-
 Deploy Harbor:
 
 ```bash
@@ -443,15 +533,25 @@ ansible-playbook playbooks/site.yml \
   --ask-vault-pass
 ```
 
-The Harbor UI and registry endpoint are at
-`https://harbor.lab.home.arpa/`.
+The Harbor UI and registry endpoint are at `https://harbor.lab.home.arpa/`.
+Verify DNS and the API:
 
-### Step 10: Deploy the scanner VM
+```bash
+dig @10.10.10.2 harbor.lab.home.arpa A +short
+curl --fail https://harbor.lab.home.arpa/api/v2.0/health
+```
+
+### Step 10: Configure `lab-scanner`
+
+`inventory/lab.yml` assigns SonarQube, OWASP ZAP, Trivy, certificate, and
+Nginx roles. `group_vars/scanner.yml` contains deployment modes, versions,
+and endpoints. Its Vault was prepared in Step 8 because the observability
+Nginx role also uses the Trivy credentials.
 
 Trivy sends reports to Elasticsearch, so observability must be deployed first.
-The scanner Vault was created in Step 8. The observability role uses its Trivy
-credentials for Nginx basic authentication on the external Elasticsearch
-HTTPS endpoint. Kibana connects to Elasticsearch locally on loopback.
+The observability role uses the Trivy credentials for Nginx basic
+authentication on the external Elasticsearch HTTPS endpoint. Kibana connects
+to Elasticsearch locally on loopback. Ensure Elasticsearch is healthy first.
 
 The scanner defaults to native SonarQube, OWASP ZAP, and Trivy deployments:
 
@@ -475,6 +575,14 @@ ansible-playbook playbooks/site.yml \
 The Docker role is enabled only when at least one scanner component requests
 Docker. `trivy_elasticsearch_url` must be reachable before the Trivy role
 runs.
+
+Verify the scanner endpoints:
+
+```bash
+curl --fail https://sonarqube.lab.home.arpa/api/system/status
+curl --fail --head https://zap.lab.home.arpa/
+curl --fail --head https://trivy.lab.home.arpa/
+```
 
 ## Extend the lab
 
@@ -574,7 +682,7 @@ For a new VM, verify that it appears in `lab_vms` and every configured group.
 For a new service, verify that `lab_services.<name>.domain`, `.url`, and `.ip`
 are correct and that the DNS record points to the target VM.
 
-## Lab2 troubleshooting and verification
+## Lab2 deployment guide and troubleshooting
 
 Lab2 is intentionally separate from the original lab:
 
@@ -591,6 +699,67 @@ Lab2 is intentionally separate from the original lab:
 
 Use `-i inventory/lab2_inventory.py` for every lab2 Ansible command. Do not
 use the default `inventory/lab_inventory.py` when configuring lab2.
+
+### Provision the lab2 VMs and prepare shared secrets
+
+`kvm-lab/examples/lab2.yml` is the VM resource/network config. It contains
+entries for all five VMs. `inventory/lab2.yml` is the Ansible topology: it
+assigns roles, service names, groups, and IPs. Keep each VM name/IP aligned
+between the two files. `vmctl apply` has no VM selector and provisions all VMs
+listed in the supplied config; use Ansible `--limit` below to configure one
+guest at a time.
+
+From the workspace root, validate, plan, and apply the VM config:
+
+```bash
+cd /home/ankit/Desktop/ci-lab
+sudo -E env HOME="$HOME" python3 kvm-lab/vmctl.py validate kvm-lab/examples/lab2.yml
+sudo -E env HOME="$HOME" python3 kvm-lab/vmctl.py plan kvm-lab/examples/lab2.yml
+sudo -E env HOME="$HOME" python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab2.yml
+```
+
+Confirm the five VMs are present and SSH reachable before service deployment:
+
+```bash
+cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
+virsh -c qemu:///system list --all
+ansible -i inventory/lab2_inventory.py lab_vms \
+  -m ansible.builtin.ping
+```
+
+The DNS and CA roles need `group_vars/all/vault.yml`. Generate three
+different values and keep the Smallstep passwords stable after CA creation:
+
+```bash
+cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
+cp group_vars/all/vault.yml.example group_vars/all/vault.yml
+openssl rand -hex 32
+openssl rand -hex 32
+openssl rand -hex 32
+# Fill technitium_admin_password, step_ca_key_password,
+# and step_ca_provisioner_password with the three different values.
+ansible-vault encrypt group_vars/all/vault.yml
+```
+
+The site playbook loads all Vault files for a limited host before running
+tagged roles. Before the DNS/CA trust command, create and encrypt
+`group_vars/ci/vault.yml` (temporary OAuth values and generated agent/gRPC
+secrets), `group_vars/harbor/vault.yml`,
+`group_vars/observability/vault.yml`, and `group_vars/scanner/vault.yml`,
+using the service sections below for their required values. After Gitea
+creates the OAuth application, replace the temporary CI OAuth values with
+the real client ID and secret before deploying Woodpecker.
+
+Create the initial CI Vault now; use temporary OAuth values until Gitea is
+deployed and its OAuth application is created:
+
+```bash
+cp group_vars/ci/vault.yml.example group_vars/ci/vault.yml
+openssl rand -hex 32
+openssl rand -hex 32
+# Fill all four values, then encrypt the file.
+ansible-vault encrypt group_vars/ci/vault.yml
+```
 
 ### Verify the lab2 inventory
 
@@ -628,6 +797,10 @@ Confirm:
   `https://elasticsearch.lab2.home.arpa/`.
 - `lab_services.kibana.url` is
   `https://kibana.lab2.home.arpa/`.
+- `lab_services.jaeger.url` is
+  `https://jaeger.lab2.home.arpa/`.
+- `lab_services.jaeger_otlp.url` is
+  `https://otlp-jaeger.lab2.home.arpa/`.
 - `lab_services.sonarqube.url` is
   `https://sonarqube.lab2.home.arpa/`.
 - `lab_services.owasp_zap.url` is
@@ -635,24 +808,97 @@ Confirm:
 - `lab_services.trivy.url` is
   `https://trivy.lab2.home.arpa/`.
 
-### Set up lab2-harbor
+### Configure `lab2-dns` (Technitium and Smallstep CA)
 
-Provision only the new Harbor VM:
-
-```bash
-cd /home/ankit/Desktop/ci-lab
-sudo -E env HOME="$HOME" \
-  python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab2.yml
-```
-
-Verify the VM and SSH:
+The DNS and CA settings are in `inventory/lab2.yml`; the services use the
+shared Vault described above. Run DNS, CA, and CA trust together so the play
+can read the CA root from `lab2-dns` and distribute it to all service VMs:
 
 ```bash
-virsh -c qemu:///system domifaddr lab2-harbor
-ssh -i ~/.ssh/id_ed25519 lab@172.30.0.20
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags dns,ca,ca_trust \
+  --limit lab2-dns,lab2-ci,lab2-harbor,lab2-observability,lab2-scanner \
+  --ask-vault-pass
 ```
 
-Create the Harbor Vault file:
+Verify DNS and CA health:
+
+```bash
+dig @172.30.0.2 harbor.lab2.home.arpa A +short
+dig @172.30.0.2 jaeger.lab2.home.arpa A +short
+curl --fail https://ca.lab2.home.arpa:9000/health
+```
+
+The Jaeger lookup should return `172.30.0.30`.
+
+Configure the KVM host DNS client in a separate run. Include `lab2-dns` again
+so the play can read its CA root certificate:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags ca,ca_trust,dns_client \
+  --limit lab2-dns,kvm-host \
+  --ask-vault-pass --ask-become-pass
+```
+
+### Configure `lab2-ci` (Gitea, then Woodpecker)
+
+`inventory/lab2.yml` assigns Docker, Gitea, Woodpecker, certificate, and Nginx
+roles. `group_vars/ci.yml` contains versions and service settings. Deploy
+Gitea first; its initial deployment does not use the CI Vault OAuth values.
+However, create and encrypt `group_vars/ci/vault.yml` before this run with
+temporary OAuth client values plus distinct agent/gRPC secrets because the
+playbook loads Vault files before applying tags:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags docker,gitea,certificates,nginx \
+  --limit lab2-ci \
+  --ask-vault-pass
+```
+
+Before the first Ansible run, create and encrypt `group_vars/ci/vault.yml`
+with temporary OAuth client ID/secret values plus two distinct generated
+agent/gRPC secrets. The playbook loads the Vault file even for Gitea-only
+tags. Create the Woodpecker OAuth application in Gitea at
+`https://gitea.lab2.home.arpa/user/settings/applications`, using
+`https://woodpecker.lab2.home.arpa/authorize` as the redirect URI. Then
+replace the temporary OAuth values in the existing CI Vault with the
+returned client ID/secret and retain the agent/gRPC secrets:
+
+```bash
+ansible-vault edit group_vars/ci/vault.yml
+```
+
+Deploy Woodpecker after the OAuth values exist:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags docker,woodpecker,certificates,nginx \
+  --limit lab2-ci \
+  --ask-vault-pass
+```
+
+Verify both endpoints before continuing:
+
+```bash
+curl --fail --head https://gitea.lab2.home.arpa/
+curl --fail --head https://woodpecker.lab2.home.arpa/
+```
+
+### Configure `lab2-harbor`
+
+`inventory/lab2.yml` assigns Docker, Harbor, certificate, and Nginx roles to
+this VM. `group_vars/harbor.yml` contains Harbor version/checksum and project
+settings. Create the independent Harbor Vault from its example:
 
 ```bash
 cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
@@ -682,17 +928,6 @@ The Harbor installer checksum is already configured for Harbor 2.13.0:
 4be66658984a97190529280f462d5acbdc967583e358af5369f619d60ac9bd76
 ```
 
-Update the lab2 DNS records and distribute the CA root:
-
-```bash
-LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
-  -i inventory/lab2_inventory.py \
-  playbooks/site.yml \
-  --tags dns,ca,ca_trust \
-  --limit lab2-dns,lab2-harbor \
-  --ask-vault-pass
-```
-
 Deploy Harbor and its HTTPS proxy:
 
 ```bash
@@ -711,73 +946,68 @@ dig @172.30.0.2 harbor.lab2.home.arpa A +short
 curl --fail https://harbor.lab2.home.arpa/api/v2.0/health
 ```
 
-### Set up lab2-observability
+### Configure `lab2-observability` (Prometheus, Grafana, ELK, Jaeger)
 
-Provision only the observability VM:
+`inventory/lab2.yml` assigns Prometheus, Grafana, Elasticsearch, Kibana,
+Jaeger, certificate, and Nginx roles to this VM. `group_vars/observability.yml`
+contains versions, ports, and Jaeger storage retention. Grafana needs the
+independent `grafana_admin_password` from
+`group_vars/observability/vault.yml`. The Nginx role also needs Trivy's
+credentials from the scanner Vault, so create that Vault before this step.
 
-```bash
-cd /home/ankit/Desktop/ci-lab
-sudo -E env HOME="$HOME" \
-  python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab2.yml
-```
-
-Verify the VM and SSH:
-
-```bash
-virsh -c qemu:///system domifaddr lab2-observability
-ssh -i ~/.ssh/id_ed25519 lab@172.30.0.30
-```
-
-Create the observability Vault file:
+Generate and encrypt the scanner Vault before deploying this VM. It contains
+the SonarQube DB password and dedicated Trivy Elasticsearch credentials:
 
 ```bash
-cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
-cp group_vars/observability/vault.yml.example \
-  group_vars/observability/vault.yml
+cp group_vars/scanner/vault.yml.example group_vars/scanner/vault.yml
 openssl rand -hex 32
-```
-
-Set `grafana_admin_password` to the generated value, then encrypt:
-
-```bash
-ansible-vault encrypt group_vars/observability/vault.yml
-```
-
-The observability Nginx role also reads the dedicated Trivy credentials from
-`group_vars/scanner/vault.yml`. Create that Vault file before deploying
-observability:
-
-```bash
-cp group_vars/scanner/vault.yml.example \
-  group_vars/scanner/vault.yml
-```
-
-Set `trivy_elasticsearch_username` and
-`trivy_elasticsearch_password`, then encrypt:
-
-```bash
+openssl rand -hex 32
+# Set sonarqube_db_password and trivy_elasticsearch_password.
 ansible-vault encrypt group_vars/scanner/vault.yml
 ```
 
-Update the lab2 DNS records and distribute the CA root:
+Create the independent Grafana admin secret and encrypt it:
+
+```bash
+cp group_vars/observability/vault.yml.example \
+  group_vars/observability/vault.yml
+openssl rand -hex 32
+# Put the value in grafana_admin_password.
+ansible-vault encrypt group_vars/observability/vault.yml
+```
+
+To add only Jaeger to an already-running observability VM, install Jaeger,
+issue its certificates, and update Nginx:
 
 ```bash
 LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
   -i inventory/lab2_inventory.py \
   playbooks/site.yml \
-  --tags dns,ca,ca_trust \
-  --limit lab2-dns,lab2-observability \
+  --tags jaeger,certificates,nginx \
+  --limit lab2-observability \
   --ask-vault-pass
 ```
 
-Deploy Prometheus, Grafana, Elasticsearch, Kibana, and HTTPS:
+For a fresh VM or a full observability refresh, deploy the collection instead:
 
 ```bash
 LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
   -i inventory/lab2_inventory.py \
   playbooks/site.yml \
-  --tags prometheus,grafana,elasticsearch,kibana,certificates,nginx \
+  --tags prometheus,grafana,elasticsearch,kibana,jaeger,certificates,nginx \
   --limit lab2-observability \
+  --ask-vault-pass
+```
+
+To deploy one observability backend at a time, replace the service tag with
+one of `prometheus`, `grafana`, `elasticsearch`, `kibana`, or `jaeger`. Add
+`certificates,nginx` when you want its HTTPS route updated in the same run;
+the Nginx role renders the full observability vhost file. For example:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags jaeger,certificates,nginx --limit lab2-observability \
   --ask-vault-pass
 ```
 
@@ -787,6 +1017,9 @@ The services listen on loopback ports:
 - Grafana: `127.0.0.1:3000`
 - Elasticsearch: `127.0.0.1:9200`
 - Kibana: `127.0.0.1:5601`
+- Jaeger UI: `127.0.0.1:16686`
+- Jaeger OTLP gRPC receiver: `127.0.0.1:4317`
+- Jaeger OTLP HTTP receiver: `127.0.0.1:4318`
 
 The host Nginx reverse proxy exposes:
 
@@ -794,12 +1027,69 @@ The host Nginx reverse proxy exposes:
 - `https://grafana.lab2.home.arpa/`
 - `https://elasticsearch.lab2.home.arpa/`
 - `https://kibana.lab2.home.arpa/`
+- `https://jaeger.lab2.home.arpa/`
+- `https://otlp-jaeger.lab2.home.arpa/` (OTLP over gRPC or HTTP)
+
+Jaeger runs as a native systemd service in all-in-one mode with Badger storage
+under `/var/lib/jaeger` on the observability VM. Its trace retention is 720
+hours (30 days); data remains across Jaeger service and VM restarts. The UI
+hostname is intended for browsers and Grafana; the OTLP hostname is the
+application/collector export endpoint. Both HTTPS endpoints use certificates
+issued by the lab CA. Badger is a single-node backend and does not support
+horizontal scaling.
+
+Verify the service, DNS, and HTTPS UI:
+
+```bash
+ssh -i ~/.ssh/id_ed25519 lab@172.30.0.30 \
+  'sudo systemctl is-active jaeger && sudo systemctl status jaeger --no-pager'
+dig @172.30.0.2 jaeger.lab2.home.arpa A +short
+dig @172.30.0.2 otlp-jaeger.lab2.home.arpa A +short
+curl --fail --silent --show-error --output /dev/null \
+  --write-out 'Jaeger UI: HTTP %{http_code}\n' \
+  https://jaeger.lab2.home.arpa/
+```
+
+The OTLP HTTP exporter endpoint is
+`https://otlp-jaeger.lab2.home.arpa/v1/traces`; the OTLP gRPC endpoint is
+`otlp-jaeger.lab2.home.arpa:443` with TLS enabled.
+
+If Jaeger fails to start or Nginx returns `502`, inspect the native service
+and proxy logs on `lab2-observability`:
+
+```bash
+sudo systemctl status jaeger --no-pager
+sudo journalctl -u jaeger --no-pager -n 100
+sudo nginx -t
+sudo tail -n 100 /var/log/nginx/error.log
+```
+
+If the Jaeger journal reports `healthcheckv2: must specify at least one
+protocol`, update the Jaeger role configuration from the repository. A Jaeger
+role failure also prevents the later certificate and Nginx roles from running
+on that host, even when their tags were selected. After Jaeger is healthy,
+rerun the combined Jaeger, certificate, and Nginx command below. This lab
+does not enable the optional `healthcheckv2` extension; the role waits for the
+query UI directly.
+
+The Jaeger release manifest lists the checksum for the executable inside the
+archive, not for the `.tar.gz` file. The role checks the extracted executable
+against that manifest automatically. After updating the role, rerun Jaeger:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags jaeger,certificates,nginx \
+  --limit lab2-observability \
+  --ask-vault-pass
+```
 
 Verify Elasticsearch before configuring the scanner:
 
 ```bash
 curl --fail \
-  --user trivy:<trivy-elasticsearch-password> \
+  --user 'trivy:<trivy-elasticsearch-password>' \
   https://elasticsearch.lab2.home.arpa/
 ```
 
@@ -808,75 +1098,100 @@ credentials come from `group_vars/scanner/vault.yml`; the internal
 Kibana-to-Elasticsearch connection remains on loopback and does not use the
 external basic-auth file.
 
-### Set up lab2-scanner
+### Configure `lab2-scanner` (SonarQube, ZAP, Trivy)
 
-Provision only the scanner VM:
-
-```bash
-cd /home/ankit/Desktop/ci-lab
-sudo -E env HOME="$HOME" \
-  python3 kvm-lab/vmctl.py apply kvm-lab/examples/lab2.yml
-```
-
-Verify the VM and SSH:
-
-```bash
-virsh -c qemu:///system domifaddr lab2-scanner
-ssh -i ~/.ssh/id_ed25519 lab@172.30.0.40
-```
-
-Create the scanner Vault file:
-
-```bash
-cd /home/ankit/Desktop/ci-lab/ansible-vm-configs
-cp group_vars/scanner/vault.yml.example \
-  group_vars/scanner/vault.yml
-```
-
-Set `sonarqube_db_password` to a value of at least 2 characters. A generated
-64-character value remains recommended. Set
-`trivy_elasticsearch_password` to a dedicated password of at least 2
-characters:
-
-```bash
-openssl rand -hex 32
-```
-
-```bash
-ansible-vault encrypt group_vars/scanner/vault.yml
-```
-
-Update the lab2 DNS records and distribute the CA root:
+`inventory/lab2.yml` assigns SonarQube, OWASP ZAP, Trivy, certificate, and
+Nginx roles. `group_vars/scanner.yml` contains native deployment modes,
+versions, and the Elasticsearch URL. The scanner Vault is created before
+observability because its Trivy credentials are also used by observability
+Nginx. Confirm Elasticsearch is healthy, then deploy scanner services:
 
 ```bash
 LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
   -i inventory/lab2_inventory.py \
   playbooks/site.yml \
-  --tags dns,ca,ca_trust \
-  --limit lab2-dns,lab2-scanner \
-  --ask-vault-pass
-```
-
-Deploy SonarQube and OWASP ZAP with HTTPS:
-
-```bash
-LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
-  -i inventory/lab2_inventory.py \
-  playbooks/site.yml \
-  --tags sonarqube,owasp_zap,certificates,nginx \
+  --tags sonarqube,owasp_zap,trivy,certificates,nginx \
   --limit lab2-scanner \
   --ask-vault-pass
 ```
 
-The scanner VM is configured for native SonarQube and OWASP ZAP deployments.
+The scanner VM is configured for native SonarQube, OWASP ZAP, and Trivy
+deployments.
 The Docker role is enabled only if `sonarqube_deployment_mode`,
 `owasp_zap_deployment_mode`, or `trivy_deployment_mode` is changed to
 `docker`.
 
-Trivy should be deployed after `lab2-observability` is healthy. Its
-`trivy_elasticsearch_url` derives from the central
+Trivy's `trivy_elasticsearch_url` derives from the central
 `lab_services.elasticsearch.url`, so it uses
 `https://elasticsearch.lab2.home.arpa/`.
+
+To deploy scanner services separately, use `--tags sonarqube,certificates,nginx`,
+`--tags owasp_zap,certificates,nginx`, or
+`--tags trivy,certificates,nginx` with `--limit lab2-scanner`. Trivy must run
+after Elasticsearch is healthy.
+
+### Deploy all lab2 VMs in dependency order
+
+The per-VM sections above are the detailed recipes. For a full lab setup,
+provision the VM config once, prepare `group_vars/all/vault.yml`, Harbor,
+observability, and scanner Vault files, and then run this playbook sequence.
+The CI Vault must wait until Gitea's OAuth app has been created in the browser.
+
+From `ansible-vm-configs`, bootstrap DNS/CA and trust together, then configure
+the KVM host resolver. Include `lab2-dns` in both invocations because the
+common CA trust role reads the CA root fact produced by the CA role during the
+same playbook run:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags dns,ca,ca_trust \
+  --limit lab2-dns,lab2-ci,lab2-harbor,lab2-observability,lab2-scanner \
+  --ask-vault-pass
+
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags ca,ca_trust,dns_client --limit lab2-dns,kvm-host \
+  --ask-vault-pass --ask-become-pass
+```
+
+Deploy Gitea, complete its OAuth setup, then deploy Woodpecker:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags docker,gitea,certificates,nginx --limit lab2-ci \
+  --ask-vault-pass
+
+# Pause here: create the Woodpecker OAuth app in Gitea, set and encrypt
+# group_vars/ci/vault.yml, then continue with the next command.
+
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags docker,woodpecker,certificates,nginx --limit lab2-ci \
+  --ask-vault-pass
+```
+
+Deploy Harbor, observability, and finally scanner. The observability Nginx
+role reads the Trivy Vault, and Trivy requires the Elasticsearch service to
+be healthy:
+
+```bash
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags docker,harbor,certificates,nginx --limit lab2-harbor \
+  --ask-vault-pass
+
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags prometheus,grafana,elasticsearch,kibana,jaeger,certificates,nginx \
+  --limit lab2-observability --ask-vault-pass
+
+LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py playbooks/site.yml \
+  --tags sonarqube,owasp_zap,trivy,certificates,nginx \
+  --limit lab2-scanner --ask-vault-pass
+```
 
 ### Verify SonarQube
 
@@ -1251,9 +1566,11 @@ Verify:
 resolvectl status
 resolvectl query gitea.lab2.home.arpa
 resolvectl query woodpecker.lab2.home.arpa
+resolvectl query jaeger.lab2.home.arpa
 ```
 
-The queries should return `172.30.0.10`.
+Gitea and Woodpecker should return `172.30.0.10`; Jaeger should return
+`172.30.0.30`.
 
 The role writes a host-specific file:
 

@@ -1,0 +1,41 @@
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+
+extensions:
+  jaeger_query:
+    storage:
+      traces: jaeger_badger
+    grpc:
+      endpoint: "{{ jaeger_http_addr }}:16685"
+    http:
+      endpoint: "{{ jaeger_http_addr }}:{{ jaeger_ui_port }}"
+  jaeger_storage:
+    backends:
+      jaeger_badger:
+        badger:
+          directories:
+            keys: /var/lib/jaeger/keys
+            values: /var/lib/jaeger/values
+          ephemeral: false
+          ttl:
+            spans: {{ jaeger_span_ttl }}
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: "{{ jaeger_http_addr }}:{{ jaeger_otlp_grpc_port }}"
+      http:
+        endpoint: "{{ jaeger_http_addr }}:{{ jaeger_otlp_http_port }}"
+
+processors:
+  batch: {}
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: jaeger_badger
