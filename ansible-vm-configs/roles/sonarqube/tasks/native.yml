@@ -2,7 +2,7 @@
 - name: Install native SonarQube packages
   ansible.builtin.apt:
     name:
-      - openjdk-17-jre-headless
+      - openjdk-21-jre-headless
       - postgresql
       - python3-psycopg2
     state: present
@@ -70,7 +70,7 @@
 - name: Create SonarQube PostgreSQL role
   community.postgresql.postgresql_user:
     name: "{{ sonarqube_db_user }}"
-    password: "{{ sonarqube_db_password }}"
+    password: "{{ sonarqube_db_password | string }}"
     encrypted: true
     state: present
   become_user: postgres

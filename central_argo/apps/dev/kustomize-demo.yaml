@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: dev-kustomize-demo
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://gitea.lab.home.arpa/<owner>/central_argo.git
+    targetRevision: main
+    path: workloads/kustomize/overlays/dev
+  destination:
+    name: dev
+    namespace: demo-kustomize
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

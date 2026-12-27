@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import xml.etree.ElementTree as ET
@@ -21,6 +22,12 @@ def network_exists(conn, name: str) -> bool:
         die(f"Unable to list libvirt networks while looking for {name}: {exc}")
 
 
+def bridge_name(network_name: str) -> str:
+    """Return a stable, collision-resistant Linux interface name."""
+    suffix = hashlib.sha256(network_name.encode("utf-8")).hexdigest()[:8]
+    return f"virbr-{suffix}"
+
+
 def network_xml(cfg: dict[str, Any], reservations: list[tuple[str, str, str]]) -> str:
     n = cfg["network"]
     name = n["name"]
@@ -36,7 +43,7 @@ def network_xml(cfg: dict[str, Any], reservations: list[tuple[str, str, str]]) -
     return f"""<network>
   <name>{name}</name>
   <forward mode='nat'/>
-  <bridge name='virbr-{name[:8]}' stp='on' delay='0'/>
+  <bridge name='{bridge_name(name)}' stp='on' delay='0'/>
 {dns_config}  
   <ip address='{n["gateway"]}' prefix='{subnet.prefixlen}'>
     <dhcp>

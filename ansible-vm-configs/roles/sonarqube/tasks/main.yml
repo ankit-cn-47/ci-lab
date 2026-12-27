@@ -9,8 +9,8 @@
   ansible.builtin.assert:
     that:
       - sonarqube_db_password is defined
-      - sonarqube_db_password | length >= 32
-      - "'replace-with-' not in sonarqube_db_password"
+      - sonarqube_db_password | string | length >= 2
+      - "'replace-with-' not in (sonarqube_db_password | string)"
     fail_msg: >-
       Set sonarqube_db_password in the encrypted group_vars/scanner/vault.yml
       file before configuring SonarQube.

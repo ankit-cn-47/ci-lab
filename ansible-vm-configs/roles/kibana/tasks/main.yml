@@ -1,0 +1,41 @@
+---
+- name: Install Kibana repository key
+  ansible.builtin.get_url:
+    url: https://artifacts.elastic.co/GPG-KEY-elasticsearch
+    dest: /usr/share/keyrings/elasticsearch.asc
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configure Kibana package repository
+  ansible.builtin.deb822_repository:
+    name: elasticsearch
+    types: [deb]
+    uris: [https://artifacts.elastic.co/packages/8.x/apt]
+    suites: [stable]
+    components: [main]
+    signed_by: /usr/share/keyrings/elasticsearch.asc
+    enabled: true
+
+- name: Install Kibana
+  ansible.builtin.apt:
+    name: "kibana={{ kibana_version }}"
+    state: present
+    update_cache: true
+
+- name: Configure Kibana
+  ansible.builtin.template:
+    src: kibana.yml.j2
+    dest: /etc/kibana/kibana.yml
+    owner: root
+    group: kibana
+    mode: "0660"
+  notify:
+    - Restart Kibana
+
+- name: Enable and start Kibana
+  ansible.builtin.systemd_service:
+    name: kibana
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -1,0 +1,7 @@
+server.host: {{ kibana_http_addr }}
+server.port: {{ kibana_http_port }}
+server.name: {{ kibana_server_name }}
+server.publicBaseUrl: {{ lab_services.kibana.url }}
+elasticsearch.hosts:
+  - "http://{{ elasticsearch_http_addr }}:{{ elasticsearch_http_port }}"
+telemetry.enabled: false

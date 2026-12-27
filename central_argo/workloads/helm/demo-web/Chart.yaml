@@ -1,0 +1,6 @@
+apiVersion: v2
+name: demo-web
+description: Small example web workload for central Argo CD environment layouts
+type: application
+version: 0.1.0
+appVersion: "stable-alpine"

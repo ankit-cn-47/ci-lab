@@ -1,20 +1,42 @@
 ---
 gitea_version: 28.1.0
-gitea_domain: "gitea.{{ lab_domain }}"
-gitea_root_url: "https://{{ gitea_domain }}/"
+gitea_domain: "{{ lab_services.gitea.domain }}"
+gitea_root_url: "{{ lab_services.gitea.url }}"
 gitea_data_dir: /srv/gitea/data
 gitea_http_addr: 127.0.0.1
 gitea_http_port: 3000
 gitea_ssh_port: 2222
 
 woodpecker_version: 3.19.0
-woodpecker_domain: "woodpecker.{{ lab_domain }}"
-woodpecker_host_url: "https://{{ woodpecker_domain }}/"
+woodpecker_domain: "{{ lab_services.woodpecker.domain }}"
+woodpecker_host_url: "{{ lab_services.woodpecker.url }}"
 woodpecker_gitea_url: "{{ gitea_root_url | regex_replace('/$', '') }}"
 woodpecker_http_addr: 127.0.0.1
 woodpecker_http_port: 8000
 woodpecker_data_dir: /var/lib/woodpecker
 woodpecker_max_workflows: 2
+woodpecker_open_registration: true
+
+k3s_version: v1.34.7+k3s1
+k3s_disable_components:
+  - traefik
+  - servicelb
+  - metrics-server
+  - local-storage
+k3s_kubeconfig_mode: "0600"
+
+argocd_version: v3.2.0
+argocd_install_manifest_url: >-
+  https://raw.githubusercontent.com/argoproj/argo-cd/{{ argocd_version
+  }}/manifests/install.yaml
+argocd_install_manifest_path: /var/lib/argocd/install.yaml
+argocd_http_addr: "{{ ansible_host }}"
+argocd_http_port: 30080
+argocd_node_port: 30080
+argocd_applications_repo_url: "https://gitea.lab2.home.arpa/ankit/central_argo.git"
+argocd_applications_repo_revision: main
+argocd_applications_repo_path: apps
+argocd_applications_project: default
 
 nginx_tls_certificate_dir: /etc/ssl/certs
 nginx_tls_private_key_dir: /etc/ssl/private
@@ -24,3 +46,6 @@ nginx_gitea_certificate: "{{ nginx_tls_certificate_dir }}/{{ gitea_domain }}.{{ 
 nginx_gitea_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ gitea_domain }}.{{ nginx_tls_private_key_extension }}"
 nginx_woodpecker_certificate: "{{ nginx_tls_certificate_dir }}/{{ woodpecker_domain }}.{{ nginx_tls_certificate_extension }}"
 nginx_woodpecker_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ woodpecker_domain }}.{{ nginx_tls_private_key_extension }}"
+argocd_domain: "{{ lab_services.argocd.domain }}"
+nginx_argocd_certificate: "{{ nginx_tls_certificate_dir }}/{{ argocd_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_argocd_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ argocd_domain }}.{{ nginx_tls_private_key_extension }}"

@@ -157,6 +157,21 @@ class DhcpReservationTests(unittest.TestCase):
             {"domain": "lab.home.arpa", "addr": "10.10.10.2"},
         )
 
+    def test_network_xml_uses_unique_bridge_names(self) -> None:
+        first = vmctl.load_config(Path("examples/lab.yaml"))
+        second = vmctl.load_config(Path("examples/lab2.yml"))
+
+        first_bridge = ET.fromstring(vmctl.network_xml(first, [])).find(
+            "./bridge"
+        ).get("name")
+        second_bridge = ET.fromstring(vmctl.network_xml(second, [])).find(
+            "./bridge"
+        ).get("name")
+
+        self.assertNotEqual(first_bridge, second_bridge)
+        self.assertLessEqual(len(first_bridge), 15)
+        self.assertLessEqual(len(second_bridge), 15)
+
     def test_remove_dhcp_reservation_deletes_matching_mac(self) -> None:
         network = FakeNetwork(
             "<network><ip><dhcp>"

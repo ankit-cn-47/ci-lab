@@ -1,8 +1,29 @@
 server {
     listen 80;
     listen [::]:80;
-    server_name {{ gitea_domain }} {{ woodpecker_domain }};
+    server_name {{ gitea_domain }} {{ woodpecker_domain }} {{ argocd_domain }};
     return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name {{ argocd_domain }};
+
+    ssl_certificate {{ nginx_argocd_certificate }};
+    ssl_certificate_key {{ nginx_argocd_certificate_key }};
+
+    location / {
+        proxy_pass http://{{ argocd_http_addr }}:{{ argocd_http_port }};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 3600s;
+    }
 }
 
 server {

@@ -1,0 +1,133 @@
+- name: Create Argo CD manifest directory
+  ansible.builtin.file:
+    path: "{{ argocd_install_manifest_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download pinned Argo CD installation manifest
+  ansible.builtin.get_url:
+    url: "{{ argocd_install_manifest_url }}"
+    dest: "{{ argocd_install_manifest_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apply Argo CD namespace
+  ansible.builtin.template:
+    src: namespace.yaml.j2
+    dest: /var/lib/argocd/namespace.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create Argo CD namespace
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - apply
+      - -f
+      - /var/lib/argocd/namespace.yaml
+  register: argocd_namespace_apply
+  changed_when: "'created' in argocd_namespace_apply.stdout"
+
+- name: Install Argo CD with its upstream non-HA manifests
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - apply
+      - --server-side
+      - --force-conflicts
+      - -n
+      - argocd
+      - -f
+      - "{{ argocd_install_manifest_path }}"
+  register: argocd_manifest_apply
+  changed_when: >-
+    'created' in argocd_manifest_apply.stdout
+    or 'configured' in argocd_manifest_apply.stdout
+
+- name: Configure Argo CD for TLS termination at CI Nginx
+  ansible.builtin.template:
+    src: server-config.yaml.j2
+    dest: /var/lib/argocd/server-config.yaml
+    owner: root
+    group: root
+    mode: "0644"
+  register: argocd_server_config
+
+- name: Apply Argo CD server configuration
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - apply
+      - -f
+      - /var/lib/argocd/server-config.yaml
+  register: argocd_config_apply
+  changed_when: "'created' in argocd_config_apply.stdout or 'configured' in argocd_config_apply.stdout"
+  notify: Restart Argo CD server
+
+- name: Expose Argo CD server on the CI VM NodePort
+  ansible.builtin.template:
+    src: server-nodeport.yaml.j2
+    dest: /var/lib/argocd/server-nodeport.yaml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apply Argo CD server NodePort service
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - apply
+      - -f
+      - /var/lib/argocd/server-nodeport.yaml
+  register: argocd_nodeport_apply
+  changed_when: >-
+    'created' in argocd_nodeport_apply.stdout
+    or 'configured' in argocd_nodeport_apply.stdout
+
+- name: Wait for Argo CD server deployment
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - -n
+      - argocd
+      - rollout
+      - status
+      - deployment/argocd-server
+      - --timeout=300s
+  register: argocd_server_rollout
+  changed_when: false
+  retries: 5
+  delay: 5
+  until: argocd_server_rollout.rc == 0
+
+- name: Configure Argo CD app-of-apps root application
+  ansible.builtin.template:
+    src: app-of-apps.yaml.j2
+    dest: /var/lib/argocd/app-of-apps.yaml
+    owner: root
+    group: root
+    mode: "0644"
+  when: argocd_applications_repo_url | length > 0
+
+- name: Apply Argo CD app-of-apps root application
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - apply
+      - -f
+      - /var/lib/argocd/app-of-apps.yaml
+  when: argocd_applications_repo_url | length > 0
+  register: argocd_app_of_apps_apply
+  changed_when: >-
+    'created' in argocd_app_of_apps_apply.stdout
+    or 'configured' in argocd_app_of_apps_apply.stdout

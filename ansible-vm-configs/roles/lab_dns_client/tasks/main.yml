@@ -16,7 +16,7 @@
 - name: Route the lab DNS zone to the lab DNS VM
   ansible.builtin.template:
     src: lab-dns.conf.j2
-    dest: /etc/systemd/resolved.conf.d/10-lab-dns.conf
+    dest: "/etc/systemd/resolved.conf.d/10-{{ lab_dns_host }}.conf"
     owner: root
     group: root
     mode: "0644"

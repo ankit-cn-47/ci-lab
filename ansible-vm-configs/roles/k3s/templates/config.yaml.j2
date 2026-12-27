@@ -1,0 +1,5 @@
+disable:
+{% for component in k3s_disable_components %}
+  - {{ component }}
+{% endfor %}
+write-kubeconfig-mode: "{{ k3s_kubeconfig_mode }}"

@@ -14,8 +14,8 @@
   ansible.builtin.set_fact:
     trivy_archive_checksum: >-
       {{ trivy_checksums_file.content | b64decode
-      | regex_findall('(?m)^([0-9a-f]{64})\\s+trivy_'
-      ~ trivy_version ~ '_Linux-64bit\\.tar\\.gz$') | first }}
+      | regex_findall('(?m)^([0-9a-f]{64})[ \t]+trivy_'
+      ~ trivy_version ~ '_Linux-64bit[.]tar[.]gz$') | first }}
 
 - name: Validate the Trivy archive checksum
   ansible.builtin.assert:

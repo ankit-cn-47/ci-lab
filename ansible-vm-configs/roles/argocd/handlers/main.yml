@@ -1,0 +1,10 @@
+- name: Restart Argo CD server
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - -n
+      - argocd
+      - rollout
+      - restart
+      - deployment/argocd-server

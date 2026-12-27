@@ -5,6 +5,7 @@ REPORT_DIR={{ trivy_data_dir }}
 WEB_DIR={{ trivy_report_dir }}
 TARGETS_FILE=/etc/trivy/targets
 HTML_TEMPLATE=/usr/local/share/trivy/html.tpl
+ELASTICSEARCH_URL=${TRIVY_ELASTICSEARCH_URL%/}
 mkdir -p "$REPORT_DIR" "$WEB_DIR"
 
 run_trivy() {
@@ -57,5 +58,5 @@ while IFS= read -r target; do
        '{target: $target, generated_at: $timestamp, report: .}' \
        "$json_report" |
         curl "${curl_args[@]}" \
-            "${TRIVY_ELASTICSEARCH_URL}/${TRIVY_ELASTICSEARCH_INDEX}/_doc"
+            "${ELASTICSEARCH_URL}/${TRIVY_ELASTICSEARCH_INDEX}/_doc"
 done < "$TARGETS_FILE"

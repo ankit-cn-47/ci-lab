@@ -1,0 +1,4 @@
+---
+# Copy to group_vars/observability/vault.yml and encrypt with Ansible Vault.
+# Generate a distinct random value with: openssl rand -hex 32
+grafana_admin_password: replace-with-random-secret-at-least-32-characters

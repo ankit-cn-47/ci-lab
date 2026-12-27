@@ -6,6 +6,8 @@
     - "{{ nginx_gitea_certificate_key }}"
     - "{{ nginx_woodpecker_certificate }}"
     - "{{ nginx_woodpecker_certificate_key }}"
+    - "{{ nginx_argocd_certificate }}"
+    - "{{ nginx_argocd_certificate_key }}"
   register: nginx_certificate_stats
 
 - name: Validate TLS certificate paths
@@ -15,9 +17,11 @@
       - nginx_certificate_stats.results[1].stat.exists
       - nginx_certificate_stats.results[2].stat.exists
       - nginx_certificate_stats.results[3].stat.exists
+      - nginx_certificate_stats.results[4].stat.exists
+      - nginx_certificate_stats.results[5].stat.exists
     fail_msg: >-
-      Set the Gitea and Woodpecker TLS certificate and key paths to files
-      present on the VM in group_vars/ci.yml.
+      Set the Gitea, Woodpecker, and Argo CD TLS certificate and key paths to
+      files present on the VM in group_vars/ci.yml.
 
 - name: Install Nginx
   ansible.builtin.apt:

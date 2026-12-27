@@ -7,3 +7,5 @@ nginx_gitea_certificate: "{{ nginx_tls_certificate_dir }}/{{ gitea_domain }}.{{ 
 nginx_gitea_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ gitea_domain }}.{{ nginx_tls_private_key_extension }}"
 nginx_woodpecker_certificate: "{{ nginx_tls_certificate_dir }}/{{ woodpecker_domain }}.{{ nginx_tls_certificate_extension }}"
 nginx_woodpecker_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ woodpecker_domain }}.{{ nginx_tls_private_key_extension }}"
+nginx_argocd_certificate: "{{ nginx_tls_certificate_dir }}/{{ argocd_domain }}.{{ nginx_tls_certificate_extension }}"
+nginx_argocd_certificate_key: "{{ nginx_tls_private_key_dir }}/{{ argocd_domain }}.{{ nginx_tls_private_key_extension }}"
