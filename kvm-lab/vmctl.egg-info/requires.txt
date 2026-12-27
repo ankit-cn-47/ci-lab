@@ -1,2 +1,4 @@
-libvirt-python
 PyYAML<7,>=6.0
+
+[kvm]
+libvirt-python

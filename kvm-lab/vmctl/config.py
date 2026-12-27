@@ -213,7 +213,7 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
                     errors.append("network.dns_forwarder must be inside network.subnet.")
             except ValueError:
                 errors.append("network.dns_forwarder must be a valid IP address.")
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         errors.append(f"Invalid network address: {exc}")
 
     dns_domain = network.get("dns_domain")
@@ -262,6 +262,8 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
 
         if not name:
             errors.append(f"vms[{idx}].name is required.")
+        elif not isinstance(name, str):
+            errors.append(f"vms[{idx}].name must be a string.")
         elif name in seen_names:
             errors.append(f"Duplicate VM name: {name}")
         else:
@@ -287,7 +289,7 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
                 if str(addr) in seen_ips:
                     errors.append(f"Duplicate VM IP: {ip}")
                 seen_ips.add(str(addr))
-            except ValueError:
+            except (TypeError, ValueError):
                 errors.append(f"{name}.ip is invalid: {ip}")
 
     if errors:

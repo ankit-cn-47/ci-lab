@@ -1,6 +1,12 @@
 README.md
 pyproject.toml
 tests/test_network_reservations.py
+tests/test_vboxctl.py
+vboxctl/__init__.py
+vboxctl/__main__.py
+vboxctl/cli.py
+vboxctl/config.py
+vboxctl/virt.py
 vmctl/__init__.py
 vmctl/__main__.py
 vmctl/cli.py

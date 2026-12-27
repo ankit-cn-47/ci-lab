@@ -1,2 +1,3 @@
 [console_scripts]
+vboxctl = vboxctl:main
 vmctl = vmctl:main
