@@ -58,6 +58,12 @@ vms:
       - role: woodpecker
         phase: services
         tags: [woodpecker]
+      - role: k3s
+        phase: services
+        tags: [k3s, argocd]
+      - role: argocd
+        phase: services
+        tags: [argocd]
       - role: step_ca_client
         phase: services
         tags: [certificates, nginx]
@@ -155,6 +161,12 @@ services:
     path: /
   woodpecker:
     name: woodpecker
+    vm: lab-ci
+    scheme: https
+    port: 443
+    path: /
+  argocd:
+    name: argocd
     vm: lab-ci
     scheme: https
     port: 443

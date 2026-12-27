@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-web-kustomize
+spec:
+  selector:
+    app.kubernetes.io/name: demo-web-kustomize
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

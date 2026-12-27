@@ -7,3 +7,5 @@ step_ca_certificates:
     domain: "{{ gitea_domain }}"
   - name: woodpecker
     domain: "{{ woodpecker_domain }}"
+  - name: argocd
+    domain: "{{ argocd_domain }}"

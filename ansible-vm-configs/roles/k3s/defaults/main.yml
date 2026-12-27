@@ -1,0 +1,10 @@
+k3s_version: v1.34.7+k3s1
+k3s_install_script_url: https://get.k3s.io
+k3s_install_script_path: /usr/local/sbin/install-k3s
+k3s_config_path: /etc/rancher/k3s/config.yaml
+k3s_disable_components:
+  - traefik
+  - servicelb
+  - metrics-server
+  - local-storage
+k3s_kubeconfig_mode: "0600"

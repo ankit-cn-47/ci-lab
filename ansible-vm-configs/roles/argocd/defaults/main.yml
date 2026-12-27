@@ -1,0 +1,10 @@
+argocd_version: v3.2.0
+argocd_install_manifest_url: >-
+  https://raw.githubusercontent.com/argoproj/argo-cd/{{ argocd_version
+  }}/manifests/install.yaml
+argocd_install_manifest_path: /var/lib/argocd/install.yaml
+argocd_node_port: 30080
+argocd_applications_repo_url: ""
+argocd_applications_repo_revision: main
+argocd_applications_repo_path: apps
+argocd_applications_project: default

@@ -18,7 +18,7 @@ The current topology is:
 | Host | IP | Configured roles |
 |---|---:|---|
 | `lab-dns` | `10.10.10.2` | Technitium DNS, Smallstep CA |
-| `lab-ci` | `10.10.10.10` | Docker, Gitea, Woodpecker, Nginx |
+| `lab-ci` | `10.10.10.10` | Docker, Gitea, Woodpecker, K3s, Argo CD, Nginx |
 | `lab-harbor` | `10.10.10.20` | Docker, Harbor, Nginx |
 | `lab-observability` | `10.10.10.30` | Prometheus, Grafana, Elasticsearch, Kibana, Jaeger, Nginx |
 | `lab-scanner` | `10.10.10.40` | SonarQube, OWASP ZAP, Trivy, Nginx |
@@ -33,6 +33,7 @@ The generated service URLs are:
 |---|---|
 | Gitea | `https://gitea.lab.home.arpa/` |
 | Woodpecker | `https://woodpecker.lab.home.arpa/` |
+| Argo CD | `https://argocd.lab.home.arpa/` |
 | Harbor | `https://harbor.lab.home.arpa/` |
 | SonarQube | `https://sonarqube.lab.home.arpa/` |
 | OWASP ZAP | `https://zap.lab.home.arpa/` |
@@ -399,7 +400,103 @@ curl --fail --head https://gitea.lab.home.arpa/
 curl --fail --head https://woodpecker.lab.home.arpa/
 ```
 
-### Step 8: Configure `lab-observability` (observability services)
+### Step 8: Deploy central Argo CD
+
+Argo CD runs on a single-node K3s management cluster on `lab-ci`. The K3s
+configuration disables Traefik, ServiceLB, metrics-server, and local-storage.
+The role installs Argo CD's standard non-HA manifests, and CI Nginx serves the
+UI at `https://argocd.lab.home.arpa/` using a Smallstep certificate.
+
+The `argocd` service entry in the inventory generates its DNS A record. Apply
+the DNS role on the DNS VM as well as deploying Argo CD on the CI VM.
+
+For the default lab, update DNS and the KVM host's resolver route:
+
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags dns,ca,ca_trust,dns_client \
+  --limit lab-dns,kvm-host \
+  --ask-vault-pass \
+  --ask-become-pass
+```
+
+For lab2, explicitly select its inventory; this publishes
+`argocd.lab2.home.arpa` as `172.30.0.10` and configures the KVM host resolver:
+
+```bash
+ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags dns,ca,ca_trust,dns_client \
+  --limit lab2-dns,kvm-host \
+  --ask-vault-pass \
+  --ask-become-pass
+```
+
+Confirm the lab2 name resolves before opening the UI:
+
+```bash
+dig @172.30.0.2 argocd.lab2.home.arpa A +short
+resolvectl query argocd.lab2.home.arpa
+```
+
+Deploy the control plane:
+
+For `lab.home.arpa`, the default inventory targets `lab-ci` at `10.10.10.10`:
+
+```bash
+ansible-playbook playbooks/site.yml \
+  --tags k3s,argocd,certificates,nginx \
+  --limit lab-ci \
+  --ask-vault-pass
+```
+
+For lab2, explicitly select its inventory and host. Without the
+`-i inventory/lab2_inventory.py` option, Ansible uses the default lab
+inventory and connects to `10.10.10.10` instead of `172.30.0.10`:
+
+```bash
+ansible-venv/bin/ansible-playbook \
+  -i inventory/lab2_inventory.py \
+  playbooks/site.yml \
+  --tags k3s,argocd,certificates,nginx \
+  --limit lab2-ci \
+  --ask-vault-pass
+```
+
+Check the endpoint and get the initial admin password on `lab-ci`:
+
+```bash
+curl --fail --head https://argocd.lab.home.arpa/
+sudo /usr/local/bin/k3s kubectl -n argocd get secret \
+  argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 --decode
+```
+
+For CLI access through Nginx, use:
+
+```bash
+argocd login argocd.lab.home.arpa --grpc-web
+```
+
+The environment root is not created until the Gitea repository exists. Follow
+[`argocd_central/README.md`](../argocd_central/README.md) to create and push
+the `central_argo` repository. Before enabling the root, register deployment
+clusters in Argo CD as `dev`, `staging`, and `production`, configure trust for
+the lab CA, and add read-only repository credentials if the Gitea repo is
+private. Then set these values in `group_vars/ci.yml` (replace `<owner>`):
+
+```yaml
+argocd_applications_repo_url: https://gitea.lab.home.arpa/<owner>/central_argo.git
+argocd_applications_repo_revision: main
+argocd_applications_repo_path: apps
+```
+
+Rerun the deployment command with `--tags k3s,argocd,certificates,nginx` to
+create the root Application. Dev and staging examples auto-sync. Production
+examples require a manual sync from the Argo CD UI or CLI.
+
+### Step 9: Configure `lab-observability` (observability services)
 
 `inventory/lab.yml` assigns Prometheus, Grafana, Elasticsearch, Kibana, Jaeger,
 certificate, and Nginx roles to this VM. `group_vars/observability.yml`
@@ -494,7 +591,7 @@ curl --fail --user 'trivy:<trivy-elasticsearch-password>' \
   https://elasticsearch.lab.home.arpa/
 ```
 
-### Step 9: Configure `lab-harbor`
+### Step 10: Configure `lab-harbor`
 
 `inventory/lab.yml` assigns Docker, Harbor, certificate, and Nginx roles.
 `group_vars/harbor.yml` contains the release/checksum and project settings;
@@ -541,11 +638,11 @@ dig @10.10.10.2 harbor.lab.home.arpa A +short
 curl --fail https://harbor.lab.home.arpa/api/v2.0/health
 ```
 
-### Step 10: Configure `lab-scanner`
+### Step 11: Configure `lab-scanner`
 
 `inventory/lab.yml` assigns SonarQube, OWASP ZAP, Trivy, certificate, and
 Nginx roles. `group_vars/scanner.yml` contains deployment modes, versions,
-and endpoints. Its Vault was prepared in Step 8 because the observability
+and endpoints. Its Vault was prepared in Step 9 because the observability
 Nginx role also uses the Trivy credentials.
 
 Trivy sends reports to Elasticsearch, so observability must be deployed first.
@@ -847,8 +944,8 @@ LC_ALL=C.UTF-8 ansible-venv/bin/ansible-playbook \
 
 ### Configure `lab2-ci` (Gitea, then Woodpecker)
 
-`inventory/lab2.yml` assigns Docker, Gitea, Woodpecker, certificate, and Nginx
-roles. `group_vars/ci.yml` contains versions and service settings. Deploy
+`inventory/lab2.yml` assigns Docker, Gitea, Woodpecker, K3s, Argo CD,
+certificate, and Nginx roles. `group_vars/ci.yml` contains versions and service settings. Deploy
 Gitea first; its initial deployment does not use the CI Vault OAuth values.
 However, create and encrypt `group_vars/ci/vault.yml` before this run with
 temporary OAuth client values plus distinct agent/gRPC secrets because the
@@ -893,6 +990,25 @@ Verify both endpoints before continuing:
 curl --fail --head https://gitea.lab2.home.arpa/
 curl --fail --head https://woodpecker.lab2.home.arpa/
 ```
+
+#### Deploy central Argo CD on `lab2-ci`
+
+The `lab2-ci` host gets its own single-node K3s management cluster and Argo CD
+instance. Deploy it after Gitea and Woodpecker are healthy. Use the lab2
+command in Step 8 above; it selects `inventory/lab2_inventory.py` and
+`--limit lab2-ci` (`172.30.0.10`).
+
+K3s runs a single-node management cluster on the CI VM. It disables Traefik,
+ServiceLB, metrics-server, and local-storage; Argo CD uses its upstream
+non-HA installation. CI Nginx terminates TLS using the lab CA certificate
+and proxies to Argo CD's NodePort at
+`https://argocd.lab2.home.arpa/`. The app-of-apps root is optional until the
+Gitea repository exists. Follow [`argocd_central/README.md`](../argocd_central/README.md)
+for the three-environment repo structure, CA trust, repository credentials,
+and required `dev`, `staging`, and `production` cluster names. For lab2, set
+`argocd_applications_repo_url` to the `lab2` Gitea hostname and replace
+`<owner>` with the repository owner before rerunning the deployment command
+to create the root Application.
 
 ### Configure `lab2-harbor`
 
